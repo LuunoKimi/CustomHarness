@@ -1,3 +1,3 @@
 """agent-run — a Rich-powered terminal coding agent platform."""
 
-__version__ = "1.9"
+__version__ = "1.10"

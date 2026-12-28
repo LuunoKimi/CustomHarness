@@ -113,7 +113,9 @@ Inside the agent:
 
 Prefix any input with `!` to run it as a shell command in the workspace without sending it to the model — for example `!git status`, `!ls -la`, or `!pytest -q`. The command inherits your terminal, works with continuations, and reports its exit status below its output. During a model response, `!command` runs immediately with captured output, while the model keeps working.
 
-While the model thinks, the header shows an animated spinner and elapsed time; `Ctrl+T` expands or collapses the last thinking block, keeping the answer in its own section below. Mouse-wheel scrolling works normally when no inline menu is open, including after resizing the terminal.
+While the model thinks, the header shows an animated spinner and elapsed time; `Ctrl+T` expands or collapses the last thinking block, keeping the answer in its own section below. Mouse-wheel scrolling works normally when no inline menu is open.
+
+The TUI is fully adaptive to terminal resizes and fullscreen toggles: Rich output, the line editor, prompt dock, pickers, and masked inputs all query the live terminal size, re-anchor their panels, and re-layout immediately on `SIGWINCH` (stale `COLUMNS`/`LINES` environment values are ignored).
 
 While a response is running, the prompt box stays docked at the bottom of the terminal **and remains editable**; streaming thinking, output, tool calls, and the final reply scroll above it in a reserved scroll region. You can:
 

@@ -22,7 +22,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .lineedit import Key, MenuEntry, _Terminal, _truncate, editor_available
-from .ui import ACCENT, GREEN, GUTTER, MUTED, VIOLET, YELLOW, UI
+from .ui import ACCENT, GREEN, GUTTER, MUTED, VIOLET, YELLOW, UI, terminal_size
 
 DOUBLE_CTRL_D_SECONDS = 2.0
 STATUS_SECONDS = 3.5
@@ -60,14 +60,12 @@ class _PanelSession:
         self._winch_installed = False
 
     def _size(self) -> tuple[int, int]:
-        try:
-            size = os.get_terminal_size(sys.stdin.fileno())
-            return max(20, size.columns), max(8, size.lines)
-        except OSError:
-            return (
-                max(20, int(self.ui.console.width or 80)),
-                max(8, int(self.ui.console.height or 24)),
-            )
+        fallback = (
+            max(20, int(self.ui.console.width or 80)),
+            max(8, int(self.ui.console.height or 24)),
+        )
+        width, height = terminal_size(fallback)
+        return max(20, width), max(8, height)
 
     def __enter__(self) -> "_PanelSession":
         self.term.open()
@@ -166,12 +164,13 @@ def select_item(
         ]
 
     with _PanelSession(ui) as session:
-        width, height = session._size()
-        visible_count = max(2, min(8, height - 6))
-        content_width = max(10, width - 4)
+        def layout() -> tuple[int, int]:
+            width, height = session._size()
+            return max(2, min(8, height - 6)), max(10, width - 4)
 
         def render() -> RenderableType:
             nonlocal offset
+            visible_count, content_width = layout()
             filtered = filtered_entries()
             if index < offset:
                 offset = index
@@ -326,12 +325,14 @@ def select_item(
                     continue
                 if kind == "pgup":
                     if filtered:
+                        visible_count, _ = layout()
                         index = max(0, index - visible_count)
                     pending_value = None
                     session.show(render())
                     continue
                 if kind == "pgdn":
                     if filtered:
+                        visible_count, _ = layout()
                         index = min(len(filtered) - 1, index + visible_count)
                     pending_value = None
                     session.show(render())
@@ -375,6 +376,7 @@ def select_item(
                             item for item in items if item.value != entry.value
                         ]
                         filtered = filtered_entries()
+                        visible_count, _ = layout()
                         if index >= len(filtered):
                             index = max(0, len(filtered) - 1)
                         offset = max(0, min(offset, max(0, len(filtered) - visible_count)))
@@ -481,11 +483,7 @@ def prompt_text(
         return entered
 
     with _PanelSession(ui) as session:
-        width, height = session._size()
-        content_width = max(10, width - 4)
-        del height
-
-        def input_row() -> Text:
+        def input_row(content_width: int) -> Text:
             rendered = ["•" if mask else ch for ch in field.chars]
             cursor = max(0, min(field.cursor, len(rendered)))
             items = rendered[:cursor] + ["▌"] + rendered[cursor:]
@@ -510,12 +508,14 @@ def prompt_text(
             return row
 
         def render() -> RenderableType:
+            width, _height = session._size()
+            content_width = max(10, width - 4)
             if field.error:
                 detail = Text(_truncate(field.error, content_width), style=f"bold {YELLOW}")
             else:
                 detail = Text(_truncate(hint, content_width), style=MUTED)
             return Panel(
-                Group(input_row(), detail),
+                Group(input_row(content_width), detail),
                 box=box.ROUNDED,
                 border_style=GUTTER,
                 title=f"[bold {ACCENT}]{heading}[/]",

@@ -22,7 +22,7 @@ from .lineedit import (
     _truncate,
     render_status_line,
 )
-from .ui import ACCENT, GUTTER, MUTED, TEXT, VIOLET, YELLOW, UI
+from .ui import ACCENT, GUTTER, MUTED, TEXT, VIOLET, YELLOW, UI, terminal_size
 
 try:  # POSIX only
     import termios
@@ -33,15 +33,10 @@ DOCK_ROWS = 4
 
 
 def _terminal_size() -> tuple[int, int] | None:
-    try:
-        size = os.get_terminal_size(sys.stdout.fileno())
-        return size.columns, size.lines
-    except OSError:
-        try:
-            size = os.get_terminal_size()
-            return size.columns, size.lines
-        except OSError:
-            return None
+    width, height = terminal_size((0, 0))
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
 
 
 def _query_cursor_row(timeout: float = 0.2) -> int | None:
@@ -244,6 +239,38 @@ class PromptDock:
         )
         self._write_raw(seq)
 
+    def _check_resize(self) -> None:
+        if not self._active:
+            return
+        size = _terminal_size()
+        if size is None:
+            return
+        width, height = size
+        if width < 20 or height < self.dock_rows + 4:
+            return
+        if width == self.width and height == self.height:
+            return
+        old_top = self.scroll_bottom + 1
+        self.width = width
+        self.height = height
+        self.scroll_bottom = height - self.dock_rows
+        new_top = self.scroll_bottom + 1
+        rows: set[int] = set()
+        for row in range(old_top, old_top + self.dock_rows):
+            if 1 <= row <= height:
+                rows.add(row)
+        for row in range(new_top, new_top + self.dock_rows):
+            if 1 <= row <= height:
+                rows.add(row)
+        with self._write_lock:
+            seq = ["\x1b7", "\x1b[r"]
+            for row in sorted(rows):
+                seq.append(f"\x1b[{row};1H\x1b[2K")
+            seq.append(f"\x1b[1;{self.scroll_bottom}r")
+            seq.append(self._full_sequence())
+            seq.append("\x1b8")
+            self._write_raw("".join(seq))
+
     # -- writer wrappers --------------------------------------------------- #
 
     def _install_writers(self) -> None:
@@ -357,7 +384,8 @@ class PromptDock:
     def _input_loop(self) -> None:
         while not self._stop.is_set() and self._term is not None:
             try:
-                key = self._term.read_key(0.08)
+                self._check_resize()
+                key = self._term.read_key(0.12)
             except Exception:
                 break
             if key is None or self._stop.is_set():
@@ -470,6 +498,7 @@ class PromptDock:
     def pause_input(self) -> None:
         if not self._active or self._paused:
             return
+        self._check_resize()
         self._paused = True
         self._stop_input()
         self._redraw_light()
@@ -478,6 +507,7 @@ class PromptDock:
         if not self._active or not self._paused:
             return
         self._paused = False
+        self._check_resize()
         self._start_input()
         self._redraw_light()
 
@@ -537,6 +567,7 @@ class PromptDock:
             return
         try:
             self._stop_input()
+            self._check_resize()
             with self._input_lock:
                 draft = "".join(self._input_chars)
                 if draft:

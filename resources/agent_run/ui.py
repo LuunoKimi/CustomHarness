@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from typing import Any
@@ -54,13 +55,40 @@ _READLINE = readline is not None
 # UI console
 # --------------------------------------------------------------------------- #
 
+def terminal_size(
+    default: tuple[int, int] = (80, 24),
+) -> tuple[int, int]:
+    """Return the live terminal (columns, rows), independent of cached env vars."""
+    for stream in (sys.stdout, sys.stdin, sys.stderr):
+        try:
+            fd = stream.fileno()
+            size = os.get_terminal_size(fd)
+        except (AttributeError, ValueError, OSError):
+            continue
+        if size.columns > 0 and size.lines > 0:
+            return size.columns, size.lines
+    try:
+        size = os.get_terminal_size()
+        if size.columns > 0 and size.lines > 0:
+            return size.columns, size.lines
+    except (AttributeError, ValueError, OSError):
+        pass
+    return default
+
+
 class UI:
     """Owns the Rich consoles and the small set of styled output helpers."""
 
     def __init__(self, no_color: bool = False) -> None:
         extra: dict[str, Any] = {"color_system": None} if no_color else {}
-        self.console = Console(highlight=False, emoji=False, soft_wrap=False, **extra)
-        self.err_console = Console(stderr=True, highlight=False, emoji=False, **extra)
+        # _environ={} stops Rich from honoring stale COLUMNS/LINES values and
+        # makes every render query the live terminal size instead.
+        self.console = Console(
+            highlight=False, emoji=False, soft_wrap=False, _environ={}, **extra
+        )
+        self.err_console = Console(
+            stderr=True, highlight=False, emoji=False, _environ={}, **extra
+        )
         self.live_enabled = bool(
             self.console.is_terminal and not self.console.is_dumb_terminal
         )

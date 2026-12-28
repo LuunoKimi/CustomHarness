@@ -37,7 +37,7 @@ from rich.cells import cell_len
 from rich.color import Color, ColorSystem
 
 from . import __version__ as _PACKAGE_VERSION
-from .ui import ACCENT, GUTTER, MUTED, VIOLET, UI
+from .ui import ACCENT, GUTTER, MUTED, VIOLET, UI, terminal_size
 
 DEFAULT_VERSION_LABEL = f"V{_PACKAGE_VERSION}"
 
@@ -979,14 +979,12 @@ class _Editor:
     # -- rendering --------------------------------------------------------- #
 
     def _size(self) -> tuple[int, int]:
-        try:
-            size = os.get_terminal_size(self.term.in_fd)
-            return max(20, size.columns), max(6, size.lines)
-        except OSError:
-            return (
-                max(20, int(self.ui.console.width or 80)),
-                max(6, int(self.ui.console.height or 24)),
-            )
+        fallback = (
+            max(20, int(self.ui.console.width or 80)),
+            max(6, int(self.ui.console.height or 24)),
+        )
+        width, height = terminal_size(fallback)
+        return max(20, width), max(6, height)
 
     def _render_input(self, width: int) -> tuple[list[str], int, int]:
         prompt_ansi = self._prompt_ansi
