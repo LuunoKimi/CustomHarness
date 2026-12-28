@@ -10,6 +10,7 @@ from typing import Any
 
 from . import __version__
 from .agent import Agent
+from .brand import load_brand, run_customize
 from .commands import connect_agent, print_model_table
 from .config import config_path, ensure_config, load_config
 from .providers import ProviderError, make_provider, provider_names
@@ -17,8 +18,9 @@ from .ui import UI
 
 
 def build_parser() -> argparse.ArgumentParser:
+    name = load_brand().name
     parser = argparse.ArgumentParser(
-        prog="agent-run",
+        prog=name,
         description=(
             "A Rich-powered terminal coding agent for Ollama, OpenAI, Anthropic, "
             "OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, and any "
@@ -26,16 +28,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "examples:\n"
-            "  agent-run                                      start open, then /connect inside\n"
-            "  agent-run --provider ollama                    connect to Ollama (choose with /model)\n"
-            "  agent-run --provider openai gpt-4o             connect and start coding\n"
-            "  agent-run --provider anthropic claude-sonnet-4-5 --yolo\n"
-            "  agent-run --provider openrouter anthropic/claude-sonnet-4\n"
-            "  agent-run --provider deepseek deepseek-chat --list\n"
-            "  agent-run --provider ollama -p 'summarize this repo' --yolo\n"
-            "  agent-run --provider custom my-model --base-url http://127.0.0.1:8000/v1\n"
-            "  agent-run --provider myapi my-model            provider from [providers.myapi] in config\n"
-            "  agent-run --init-config                        create ~/.run/config\n"
+            f"  {name}                                      start open, then /connect inside\n"
+            f"  {name} --provider ollama                    connect to Ollama (choose with /model)\n"
+            f"  {name} --provider openai gpt-4o             connect and start coding\n"
+            f"  {name} --provider anthropic claude-sonnet-4-5 --yolo\n"
+            f"  {name} --provider openrouter anthropic/claude-sonnet-4\n"
+            f"  {name} --provider deepseek deepseek-chat --list\n"
+            f"  {name} --provider ollama -p 'summarize this repo' --yolo\n"
+            f"  {name} --provider custom my-model --base-url http://127.0.0.1:8000/v1\n"
+            f"  {name} --provider myapi my-model            provider from [providers.myapi] in config\n"
+            f"  {name} --init-config                        create ~/.run/config\n"
+            f"  {name} --customize                          change the command name and banner header\n"
             "\n"
             "inside the agent:\n"
             "  /connect <provider> [model]   connect or switch provider (alias: /login)\n"
@@ -45,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
             "config:\n"
             "  ~/.run/config   TOML created on first run: built-in provider endpoints and keys,\n"
             "                   custom [providers.<name>] APIs, startup provider/model, [[models]]\n"
+            f"  ~/.config/agent-run/brand.json   command name and banner header (--customize)\n"
             "  RUN_CONFIG      override the config file path\n"
             "\n"
             "environment:\n"
@@ -134,13 +138,41 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="create ~/.run/config with the default template (if missing) and exit",
     )
+    parser.add_argument(
+        "-c",
+        "--customize",
+        action="store_true",
+        help="change the banner header and the command name used to launch the agent",
+    )
+    parser.add_argument(
+        "--name",
+        "--command",
+        dest="customize_name",
+        default=None,
+        metavar="COMMAND",
+        help="with --customize: new command name, e.g. nova (skips the prompt)",
+    )
+    parser.add_argument(
+        "--banner",
+        dest="customize_banner",
+        default=None,
+        metavar="TEXT",
+        help="with --customize: new banner header, e.g. 'NOVA AGENT' (skips the prompt)",
+    )
     parser.add_argument("--no-color", action="store_true", help="disable colored output")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.customize:
+        return run_customize(args.customize_name, args.customize_banner)
+    if args.customize_name is not None or args.customize_banner is not None:
+        parser.error("--name and --banner can only be used with --customize")
+
     ui = UI(no_color=args.no_color)
 
     for stream in (sys.stdout, sys.stderr):

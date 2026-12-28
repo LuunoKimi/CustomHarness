@@ -1,6 +1,8 @@
 # CustomHarness
 
-**CustomHarness** (`agent-run`) is a fully user-customisable, Rich-powered terminal coding agent with streaming output, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
+**CustomHarness** (default command `agent-run`) is a fully user-customisable, Rich-powered terminal coding agent with streaming output, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
+
+At install time you pick the command name it runs under (for example `kaliAgent`) and the block-letter banner shown at startup (for example `KALI AGENT`). Change either later with `<command> --customize` (`-c`).
 
 ## Requirements
 
@@ -17,11 +19,27 @@ cd CustomHarness
 ./install.sh
 ```
 
-The installer:
+In a terminal the installer asks two questions (press Enter to accept the default shown):
+
+```text
+Customize your install — press Enter to accept the default.
+
+  Command name [agent-run]: kaliAgent
+  Banner header [KALI AGENT]:
+```
+
+It then:
 
 1. Copies the program to `~/.local/share/agent-run` (or `$PREFIX/share/agent-run` on Termux).
-2. Writes the `agent-run` launcher to `~/.local/bin/agent-run`.
-3. Adds an `agent-run` alias (and a `PATH` entry) to `~/.bashrc` or `~/.zshrc`, based on your `$SHELL` (falls back to `~/.profile`).
+2. Writes the `<command>` launcher (here `~/.local/bin/kaliAgent`) and saves the command name and banner header in `~/.config/agent-run/brand.json`.
+3. Adds an alias for `<command>` (and a `PATH` entry) to `~/.bashrc` or `~/.zshrc`, based on your `$SHELL` (falls back to `~/.profile`).
+
+Non-interactive installs and scripts can pass the answers directly:
+
+```bash
+./install.sh --name kaliAgent --banner "KALI AGENT"
+./install.sh --no-prompt            # keep current values or the defaults
+```
 
 Reload your shell, then remove the clone:
 
@@ -43,19 +61,25 @@ Or let the installer remove the clone itself:
 | --- | --- |
 | `--prefix DIR` | Install prefix (default: `$PREFIX` if set, else `~/.local`) |
 | `--python CMD` | Python interpreter to use (default: `python3`) |
+| `--name NAME` | Command name to install (default: `agent-run`, or the saved name) |
+| `--banner TEXT` | Banner header shown at startup (default: derived from `--name`, e.g. `KALI AGENT` for `kaliAgent`) |
+| `--no-prompt` | Never ask; use `--name`/`--banner` or the current/default values |
 | `--no-deps` | Skip the automatic `pip install rich` |
 | `--clean` | Remove the cloned repository directory after installing |
 | `--no-rc` | Do not edit any shell rc file |
 | `--no-skills` | Do not install the bundled skills into `~/.config/agent-run/skills` |
 | `--rc FILE` | Write the shell entry to `FILE` instead of auto-detecting |
-| `--uninstall` | Remove the launcher, installed package, and shell rc entry (keeps config/history) |
+| `--uninstall` | Remove the launcher, installed package, and shell rc entry (keeps config, history, brand settings, and skills) |
 
-The installer is idempotent: re-running it replaces the managed `# >>> agent-run >>>` block instead of duplicating it.
+The installer is idempotent: re-running it replaces the managed `# >>> agent-run >>>` block instead of duplicating it, under whichever command name you choose.
 
 ## Quick start
 
+The examples below use the default command name `agent-run`; substitute the name you installed (`kaliAgent`, `orbit`, …).
+
 ```bash
 agent-run --init-config     # creates ~/.run/config
+agent-run --customize       # change the command name and banner header (-c)
 agent-run                   # start open, then use /connect inside
 ```
 
@@ -160,15 +184,17 @@ description = "custom model entry"
 
 CustomHarness is built to be reshaped. Every meaningful part of the agent is plain files you control:
 
+- **Command name and banner** — run `<command> --customize` (or `-c`) to prompt for a new command name and startup banner, or pass flags directly: `kaliAgent -c --name novaAgent --banner "NOVA AGENT"`. Renaming rewrites the launcher and updates the managed shell rc alias. Values live in `~/.config/agent-run/brand.json`; you can also edit that file by hand.
 - **Providers and models** — edit `~/.run/config` to set endpoints, keys, custom `[providers.<name>]` APIs, model aliases, context lengths, and capabilities. Use any OpenAI-compatible or Anthropic-compatible endpoint.
 - **Skills** — drop a `SKILL.md` in `skills/`, `.run/skills/`, `~/.run/skills/`, or `~/.config/agent-run/skills/`. The agent discovers it and loads it with the `skill` tool when a task matches.
 - **Instructions** — add standing instructions with `/system <text>` or `agent-run -s "..."`; switch approval behaviour with `/mode ask|auto|read-only`.
-- **Generation and UI** — tune `/options`, `/think`, and `/mode`; tweak the palette, logo, commands, or tools directly in the Python source.
+- **Generation and UI** — tune `/options`, `/think`, and `/mode`; tweak the palette, block-letter font, commands, or tools directly in the Python source (`agent_run/ui.py`, `agent_run/brand.py`).
 - **Use AI to customise it** — because CustomHarness is a coding agent, you can point it at its own files (`agent-run --cwd ~`) and ask it to write a skill, rewrite your instructions, add a provider, or change the UI. You get the change without editing code by hand. The installer also drops the bundled `customize-harness` skill into `~/.config/agent-run/skills/`, so you can just ask: *“use the customize-harness skill to add a provider for my local vLLM server.”*
 
 ## Configuration
 
 - Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
+- Brand: `~/.config/agent-run/brand.json` holds the installed command name, startup banner header, and the shell rc file that carries the managed alias block. Change it with `<command> --customize` or edit the JSON directly.
 - History: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
 - Skills: `skills/<name>/SKILL.md`, `.run/skills/<name>/SKILL.md`, `.opencode/skills/` in the workspace, or `~/.run/skills/<name>/SKILL.md`.
 
@@ -189,10 +215,11 @@ cd CustomHarness
 ./install.sh --uninstall
 ```
 
-This removes the launcher, `PREFIX/share/agent-run`, and the `# >>> agent-run >>>` rc block. Your config (`~/.run/config`) and history are kept. If you no longer have the clone, delete the installed files manually:
+This removes the launcher (whatever command name you chose), `PREFIX/share/agent-run`, and the `# >>> agent-run >>>` rc block. Your config (`~/.run/config`), history, brand settings (`~/.config/agent-run/brand.json`), and skills are kept. If you no longer have the clone, delete the installed files manually:
 
 ```bash
-rm -f ~/.local/bin/agent-run
+# use the "name" value from ~/.config/agent-run/brand.json if you renamed the command
+rm -f ~/.local/bin/kaliAgent
 rm -rf ~/.local/share/agent-run
 # then remove the "# >>> agent-run >>>" ... "# <<< agent-run <<<" block from your shell rc file
 ```
@@ -203,6 +230,7 @@ rm -rf ~/.local/share/agent-run
 agent-run.py             entry script
 agent_run/
   cli.py                 command-line interface
+  brand.py               command name, banner header, launcher/rc management, --customize
   agent.py               coding-agent loop, tools, approvals, history
   providers.py           Ollama, Anthropic, and OpenAI-compatible providers
   tools.py               file, search, shell, job, web, ask, subagent, skill tools

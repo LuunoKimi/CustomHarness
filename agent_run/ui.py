@@ -113,17 +113,27 @@ class UI:
                 pass
 
     def print_logo(self) -> None:
-        """Print the gradient block-letter logo (or a compact fallback)."""
-        lines = logo_lines()
+        """Print the gradient block-letter banner (or a compact fallback)."""
+        from .brand import load_brand
+
+        brand = load_brand()
+        banner = brand.banner
+        lines = logo_lines(banner)
         logo_w = max(cell_len(line) for line in lines)
+        self.console.print(Text(""))
         if self.console.width < logo_w + 6:
-            self.console.print(Text(""))
+            # One-line gradient wordmark for narrow terminals or long banners.
+            label = " ".join(banner.split()) or brand.name
+            room = max(4, self.console.width - 6)
+            if len(label) > room:
+                label = label[: room - 1] + "…"
             title = Text("  ")
             title.append("◆ ", style=f"bold {VIOLET}")
-            title.append("agent-run", style=f"bold {ACCENT}")
+            denom = max(len(label) - 1, 1)
+            for idx, ch in enumerate(label):
+                title.append(ch, style=f"bold {_gradient_color(idx / denom)}")
             self.console.print(title)
         else:
-            self.console.print(Text(""))
             denom = max(logo_w - 1, 1)
             for line in lines:
                 text = Text("  ")
@@ -276,12 +286,46 @@ def tool_denied_line(name: str) -> Text:
 
 LOGO_LETTERS: dict[str, list[str]] = {
     "A": [" ██ ", "█  █", "████", "█  █", "█  █"],
-    "G": [" ███", "█   ", "█ ██", "█  █", " ███"],
+    "B": ["███ ", "█  █", "███ ", "█  █", "███ "],
+    "C": [" ███", "█   ", "█   ", "█   ", " ███"],
+    "D": ["███ ", "█  █", "█  █", "█  █", "███ "],
     "E": ["████", "█   ", "███ ", "█   ", "████"],
+    "F": ["████", "█   ", "███ ", "█   ", "█   "],
+    "G": [" ███", "█   ", "█ ██", "█  █", " ███"],
+    "H": ["█  █", "█  █", "████", "█  █", "█  █"],
+    "I": ["███ ", " ██ ", " ██ ", " ██ ", "███ "],
+    "J": ["  ██", "   █", "   █", "█  █", " ██ "],
+    "K": ["█  █", "█ █ ", "██  ", "█ █ ", "█  █"],
+    "L": ["█   ", "█   ", "█   ", "█   ", "████"],
+    "M": ["█  █", "████", "████", "█  █", "█  █"],
     "N": ["█  █", "██ █", "█ ██", "█  █", "█  █"],
-    "T": ["████", " ██ ", " ██ ", " ██ ", " ██ "],
+    "O": [" ██ ", "█  █", "█  █", "█  █", " ██ "],
+    "P": ["███ ", "█  █", "███ ", "█   ", "█   "],
+    "Q": [" ██ ", "█  █", "█  █", "█ █ ", " █ █"],
     "R": ["███ ", "█  █", "███ ", "█ █ ", "█  █"],
+    "S": [" ███", "█   ", " ██ ", "   █", "███ "],
+    "T": ["████", " ██ ", " ██ ", " ██ ", " ██ "],
     "U": ["█  █", "█  █", "█  █", "█  █", " ██ "],
+    "V": ["█  █", "█  █", "█  █", " ██ ", " ██ "],
+    "W": ["█  █", "█  █", "████", "████", "█  █"],
+    "X": ["█  █", "█  █", " ██ ", "█  █", "█  █"],
+    "Y": ["█  █", "█  █", " ██ ", " ██ ", " ██ "],
+    "Z": ["████", "   █", " ██ ", "█   ", "████"],
+    "0": [" ██ ", "█  █", "█  █", "█  █", " ██ "],
+    "1": [" ██ ", "  █ ", "  █ ", "  █ ", " ███"],
+    "2": ["███ ", "   █", " ██ ", "█   ", "████"],
+    "3": ["███ ", "   █", " ██ ", "   █", "███ "],
+    "4": ["█  █", "█  █", "████", "   █", "   █"],
+    "5": ["████", "█   ", "███ ", "   █", "███ "],
+    "6": [" ███", "█   ", "███ ", "█  █", " ██ "],
+    "7": ["████", "   █", "  █ ", " █  ", " █  "],
+    "8": [" ██ ", "█  █", " ██ ", "█  █", " ██ "],
+    "9": [" ██ ", "█  █", " ███", "   █", "███ "],
+    "-": ["    ", "    ", "████", "    ", "    "],
+    "_": ["    ", "    ", "    ", "    ", "████"],
+    ".": ["    ", "    ", "    ", "    ", " ██ "],
+    "!": [" ██ ", " ██ ", " ██ ", "    ", " ██ "],
+    "?": ["███ ", "   █", " ██ ", "    ", " ██ "],
     " ": ["  ", "  ", "  ", "  ", "  "],
 }
 
@@ -312,7 +356,13 @@ def _gradient_color(t: float) -> str:
     return _lerp_hex(_GRADIENT_STOPS[index], _GRADIENT_STOPS[index + 1], local)
 
 
-def logo_lines(text: str = "AGENT RUN") -> list[str]:
+def logo_lines(text: str | None = None) -> list[str]:
+    """Render ``text`` (default: the saved banner header) in the 5-row block font."""
+    if text is None:
+        from .brand import load_brand
+
+        text = load_brand().banner
+    text = " ".join(str(text).upper().split())
     words = text.split(" ")
     word_rows: list[list[str]] = []
     for word in words:

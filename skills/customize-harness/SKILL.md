@@ -10,6 +10,7 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 ## Where things live
 
 - Installed program: `~/.local/share/agent-run/` (or `$PREFIX/share/agent-run/` on Termux/custom prefixes). Contains `agent-run.py` and the `agent_run/` package. If running from a git clone, that checkout is the source — edit it there.
+- Brand: `~/.config/agent-run/brand.json` holds the chosen `name` (the launcher command in `~/.local/bin/<name>`), `banner` (the block-letter header printed at startup), and `rc` (shell rc file with the managed alias block). Users change these with `<command> --customize` (`-c`), or edit the JSON directly. Implementation: `agent_run/brand.py`; block font and header printing: `agent_run/ui.py`.
 - Config: `~/.run/config` (TOML; override with `RUN_CONFIG`). Created on first run or with `agent-run --init-config`.
 - User skills: `~/.config/agent-run/skills/<name>/SKILL.md` or `~/.run/skills/<name>/SKILL.md`. Also `skills/`, `.run/skills/`, and `.opencode/skills/` inside any workspace.
 - History: `~/.local/state/agent-run/history`.
@@ -20,7 +21,8 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 - **Add a skill**: create `~/.config/agent-run/skills/<name>/SKILL.md` with `name:` and `description:` frontmatter and instructions in the body. The agent discovers it on the next turn.
 - **Change standing instructions**: prefer `/system <text>` in the session or `-s "..."` on the command line. For a permanent built-in prompt change, edit `BASE_SYSTEM_PROMPT` in `agent_run/agent.py`.
 - **Change approval behaviour**: `/mode ask|auto|read-only` in the session (maps to `--yolo` / `--read-only` at startup). Mode handling lives in `agent_run/agent.py`.
-- **Change the UI**: palette constants (`ACCENT`, `VIOLET`, `CYAN`, `GREEN`, `YELLOW`, `RED`, `MUTED`, `TEXT`) and `logo_lines()` are in `agent_run/ui.py`. Tool status lines, headers, and streaming previews are in the same file.
+- **Change the command name or banner header**: use `<command> --customize` (`-c`) — interactive, or `--name NAME --banner TEXT` non-interactively. That renames the launcher, updates the managed rc block, and saves `~/.config/agent-run/brand.json`. For behaviour changes (limits, validation, auto-derived banner), edit `agent_run/brand.py`.
+- **Change the UI**: palette constants (`ACCENT`, `VIOLET`, `CYAN`, `GREEN`, `YELLOW`, `RED`, `MUTED`, `TEXT`), the block-letter font `LOGO_LETTERS`, and `logo_lines()` are in `agent_run/ui.py`. Tool status lines, headers, and streaming previews are in the same file.
 - **Add or change a command**: commands are defined in `agent_run/commands.py`; argument completion lives beside them.
 - **Add or change a tool**: tool schemas and handlers are in `agent_run/tools.py` (filesystem, search, shell, jobs, web, ask, subagent, skill). `agent_run/jobs.py` handles background shells and subagents.
 
@@ -38,6 +40,7 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 
 - "Add a provider for my local vLLM server at http://127.0.0.1:8000/v1."
 - "Write a skill that makes you always run the test suite before finishing."
+- "Rename the command to kaliAgent and show a KALI AGENT banner at startup."
 - "Change the accent colour to green and rename the logo tagline."
 - "Add a `/review` command that asks the model to review the current diff."
 - "Set my default model and make edits ask for approval again."

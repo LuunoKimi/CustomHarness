@@ -1,11 +1,15 @@
 #!/bin/sh
-# Install agent-run for the current user (or under a custom prefix).
+# Install CustomHarness (agent-run) for the current user (or under a custom prefix).
 #
 # Default prefix: $PREFIX when set (Termux sets this to its usr directory),
-# otherwise $HOME/.local. The program is copied to PREFIX/share/agent-run, an
-# `agent-run` launcher is written to PREFIX/bin, and an `agent-run` alias plus
-# PATH entry is added to your shell rc file (~/.bashrc, ~/.zshrc, ~/.profile).
-# The cloned repository is not needed after installation and can be removed.
+# otherwise $HOME/.local. The program is copied to PREFIX/share/agent-run.
+# In a terminal the installer asks for the command name written to PREFIX/bin
+# (default: agent-run) and the banner header shown at startup (default: derived
+# from the command name, e.g. KALI AGENT for kaliAgent). A PATH entry and an
+# alias for that command are added to your shell rc file (~/.bashrc,
+# ~/.zshrc, ~/.profile), and the choices are saved to
+# ~/.config/agent-run/brand.json. Change them later with `<command> --customize`
+# (or `-c`). The cloned repository is not needed after installation.
 
 set -eu
 
@@ -15,15 +19,26 @@ usage() {
     cat <<'EOF'
 Usage: sh install.sh [options]
 
-Installs agent-run for the current user and adds `agent-run` to your shell
-rc file (~/.bashrc or ~/.zshrc based on $SHELL, else ~/.profile).
+Installs CustomHarness for the current user. In a terminal it asks two
+questions (press Enter to accept a default):
+
+  Command name   the launcher written to PREFIX/bin (default: agent-run)
+  Banner header  the block-letter banner shown at startup (default: derived
+                 from the command name, e.g. KALI AGENT for kaliAgent)
+
+The command is also added to your shell rc file (~/.bashrc or ~/.zshrc based
+on $SHELL, else ~/.profile). Change the command name or banner later with
+`<command> --customize` (or `-c`).
 
 Options:
   --prefix DIR     install prefix (default: $PREFIX if set, else $HOME/.local)
   --python CMD     Python interpreter to use (default: python3)
+  --name NAME      command name to install, e.g. --name kaliAgent
+  --banner TEXT    banner header shown at startup, e.g. --banner "KALI AGENT"
+  --no-prompt      never ask; use --name/--banner or the defaults
   --no-deps        skip the automatic pip install of the 'rich' dependency
   --uninstall      remove the installed program and shell rc entry
-                   (keeps config, history, and skills)
+                   (keeps config, history, brand settings, and skills)
   --clean          remove the cloned repository directory after installing
   --no-rc          do not edit any shell rc file
   --no-skills      do not install the bundled skills into ~/.config/agent-run/skills
@@ -31,12 +46,13 @@ Options:
   -h, --help       show this help
 
 Layout:
-  PREFIX/bin/agent-run            command-line launcher
+  PREFIX/bin/<command>            command-line launcher (default: agent-run)
   PREFIX/share/agent-run/         Python package and entry script
+  ~/.config/agent-run/brand.json  command name and banner header
   ~/.config/agent-run/skills/     bundled skills (customize-harness)
 
 After installing, reload your shell (or open a new terminal) and run
-`agent-run --help` or `agent-run --init-config`.
+`<command> --help` or `<command> --init-config`.
 Your config lives at ~/.run/config and is created automatically on first run.
 EOF
 }
@@ -48,6 +64,11 @@ die() {
 
 PREFIX_OPT=""
 PYTHON_ARG=""
+NAME_OPT=""
+NAME_SET=0
+BANNER_OPT=""
+BANNER_SET=0
+NO_PROMPT=0
 UNINSTALL=0
 NO_DEPS=0
 CLEAN=0
@@ -82,6 +103,32 @@ while [ $# -gt 0 ]; do
             ;;
         --rc=*)
             RC_OPT=${1#*=}
+            shift
+            ;;
+        --name)
+            [ $# -ge 2 ] || die "--name needs a command name"
+            NAME_OPT=$2
+            NAME_SET=1
+            shift 2
+            ;;
+        --name=*)
+            NAME_OPT=${1#*=}
+            NAME_SET=1
+            shift
+            ;;
+        --banner)
+            [ $# -ge 2 ] || die "--banner needs banner text"
+            BANNER_OPT=$2
+            BANNER_SET=1
+            shift 2
+            ;;
+        --banner=*)
+            BANNER_OPT=${1#*=}
+            BANNER_SET=1
+            shift
+            ;;
+        --no-prompt)
+            NO_PROMPT=1
             shift
             ;;
         --no-deps)
@@ -132,7 +179,6 @@ done
 
 BIN_DIR="$PREFIX_DIR/bin"
 SHARE_DIR="$PREFIX_DIR/share/agent-run"
-LAUNCHER="$BIN_DIR/agent-run"
 
 PY=""
 PY_PATH=""
@@ -211,12 +257,14 @@ detect_rc_file() {
 
 update_rc_file() {
     rc_file=$1
-    "$PY_PATH" - "$rc_file" "$BIN_DIR" "$LAUNCHER" <<'PYEOF'
+    alias_name=$2
+    launcher_path=$3
+    "$PY_PATH" - "$rc_file" "$BIN_DIR" "$launcher_path" "$alias_name" <<'PYEOF'
 import shlex
 import sys
 from pathlib import Path
 
-rc_path, bin_dir, launcher = sys.argv[1:4]
+rc_path, bin_dir, launcher, alias_name = sys.argv[1:5]
 path = Path(rc_path).expanduser()
 start = "# >>> agent-run >>>"
 end = "# <<< agent-run <<<"
@@ -246,7 +294,7 @@ block = [
     f'    *:"{escaped_bin}":*) ;;',
     f"    *) export PATH={shlex.quote(bin_dir)}:\"$PATH\" ;;",
     "esac",
-    f"alias agent-run={shlex.quote(launcher)}",
+    f"alias {alias_name}={shlex.quote(launcher)}",
     end,
 ]
 if kept:
@@ -304,18 +352,50 @@ PYEOF
 
 if [ "$UNINSTALL" = 1 ]; then
     removed=0
+    launcher_names="agent-run"
+    has_python=0
+    if find_python 0; then
+        has_python=1
+    fi
+    old_rc=""
+    if [ "$has_python" = 1 ]; then
+        old_brand=$("$PY" -c 'import json, os
+try:
+    data = json.load(open(os.path.expanduser("~/.config/agent-run/brand.json"), encoding="utf-8"))
+    print(data.get("name", "") if isinstance(data, dict) else "")
+except Exception:
+    pass' 2>/dev/null || true)
+        old_rc=$("$PY" -c 'import json, os
+try:
+    data = json.load(open(os.path.expanduser("~/.config/agent-run/brand.json"), encoding="utf-8"))
+    print(data.get("rc", "") if isinstance(data, dict) else "")
+except Exception:
+    pass' 2>/dev/null || true)
+        if [ -n "$old_brand" ]; then
+            launcher_names="$launcher_names $old_brand"
+        fi
+    fi
+    if [ "$NAME_SET" = 1 ] && [ -n "$NAME_OPT" ]; then
+        launcher_names="$launcher_names $NAME_OPT"
+    fi
     if [ -e "$SHARE_DIR" ] || [ -L "$SHARE_DIR" ]; then
         rm -rf "$SHARE_DIR"
         removed=1
     fi
-    if [ -e "$LAUNCHER" ] || [ -L "$LAUNCHER" ]; then
-        rm -f "$LAUNCHER"
-        removed=1
-    fi
+    for launcher_name in $launcher_names; do
+        candidate="$BIN_DIR/$launcher_name"
+        if [ -e "$candidate" ] || [ -L "$candidate" ]; then
+            if [ "$launcher_name" = "agent-run" ] || [ "$launcher_name" = "${NAME_OPT:-}" ] \
+                || grep -q "agent-run launcher" "$candidate" 2>/dev/null; then
+                rm -f "$candidate"
+                removed=1
+            fi
+        fi
+    done
     rc_files=""
-    if find_python 0; then
+    if [ "$has_python" = 1 ]; then
         rc_files=$(detect_rc_file)
-        for candidate in "$rc_files" "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+        for candidate in "$rc_files" "$old_rc" "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
             [ -n "$candidate" ] || continue
             cleaned=$(remove_rc_block "$candidate" || true)
             if [ -n "$cleaned" ]; then
@@ -330,7 +410,7 @@ if [ "$UNINSTALL" = 1 ]; then
     else
         echo "Uninstalled agent-run from $PREFIX_DIR"
     fi
-    echo "Kept your config (${RUN_CONFIG:-$HOME/.run/config}), history (~/.local/state/agent-run), and skills (~/.config/agent-run/skills)."
+    echo "Kept your config (${RUN_CONFIG:-$HOME/.run/config}), history (~/.local/state/agent-run), brand settings (~/.config/agent-run/brand.json), and skills (~/.config/agent-run/skills)."
     exit 0
 fi
 
@@ -360,6 +440,49 @@ if ! "$PY" -c 'import rich' >/dev/null 2>&1; then
     fi
 fi
 
+# Read the existing brand (if any) and resolve the command name + banner header.
+brand_helper() {
+    PYTHONPATH="$SCRIPT_DIR" "$PY_PATH" -m agent_run.brand "$@"
+}
+
+brand_env=$(brand_helper env) || die "could not read brand settings"
+eval "$brand_env"
+
+NAME=$BRAND_NAME
+if [ "$NAME_SET" = 1 ]; then
+    if ! NAME=$(brand_helper check-name "$NAME_OPT"); then
+        die "$NAME"
+    fi
+elif [ "$NO_PROMPT" = 0 ] && [ -t 0 ]; then
+    echo
+    echo "Customize your install — press Enter to accept the default."
+    echo
+    while :; do
+        printf '  Command name [%s]: ' "$BRAND_NAME"
+        IFS= read -r reply || reply=""
+        reply=${reply:-$BRAND_NAME}
+        if NAME=$(brand_helper check-name "$reply"); then
+            break
+        fi
+        echo "  $NAME"
+        NAME=$BRAND_NAME
+    done
+fi
+
+BANNER_DEFAULT=$(brand_helper default-banner "$NAME") || die "could not resolve banner default"
+BANNER=$BANNER_DEFAULT
+if [ "$BANNER_SET" = 1 ]; then
+    BANNER=$(brand_helper normalize-banner "$BANNER_OPT" "$NAME") || die "could not normalize banner header"
+elif [ "$NO_PROMPT" = 0 ] && [ -t 0 ]; then
+    printf '  Banner header [%s]: ' "$BANNER_DEFAULT"
+    IFS= read -r reply || reply=""
+    reply=${reply:-$BANNER_DEFAULT}
+    BANNER=$(brand_helper normalize-banner "$reply" "$NAME") || die "could not normalize banner header"
+fi
+echo
+
+LAUNCHER="$BIN_DIR/$NAME"
+
 mkdir -p "$BIN_DIR" "$SHARE_DIR" || die "cannot create $PREFIX_DIR (permission denied? try --prefix \$HOME/.local)"
 rm -rf "$SHARE_DIR/agent_run" "$SHARE_DIR/agent-run.py"
 mkdir -p "$SHARE_DIR/agent_run"
@@ -379,7 +502,9 @@ from pathlib import Path
 python, script, target = sys.argv[1:4]
 text = (
     "#!/bin/sh\n"
-    "# agent-run launcher (installed by install.sh)\n"
+    "# agent-run launcher (installed by install.sh); customize with --customize\n"
+    'AGENT_RUN_LAUNCHER="$0"\n'
+    "export AGENT_RUN_LAUNCHER\n"
     f"exec {shlex.quote(python)} {shlex.quote(script)} \"$@\"\n"
 )
 Path(target).write_text(text, encoding="utf-8")
@@ -399,12 +524,6 @@ if [ "$NO_SKILLS" = 0 ] && [ -d "$SCRIPT_DIR/skills" ]; then
     done
 fi
 
-if "$PY" -c 'import rich' >/dev/null 2>&1; then
-    VERSION=$("$LAUNCHER" --version 2>&1) || die "installed command failed to run: $VERSION"
-else
-    VERSION="agent-run (not verified: 'rich' is missing)"
-fi
-
 RC_FILE=""
 RC_UPDATED=0
 if [ "$NO_RC" = 0 ]; then
@@ -412,16 +531,29 @@ if [ "$NO_RC" = 0 ]; then
     case "$RC_FILE" in
         "~/"*) RC_FILE="$HOME/${RC_FILE#~/}" ;;
     esac
-    if update_rc_file "$RC_FILE"; then
+    if update_rc_file "$RC_FILE" "$NAME" "$LAUNCHER"; then
         RC_UPDATED=1
     else
-        echo "warning: could not add agent-run to $RC_FILE" >&2
+        echo "warning: could not add $NAME to $RC_FILE" >&2
     fi
+fi
+
+if [ -n "$RC_FILE" ]; then
+    brand_helper save "$NAME" "$BANNER" "$RC_FILE" || die "could not save brand settings"
+else
+    brand_helper save "$NAME" "$BANNER" || die "could not save brand settings"
+fi
+
+if "$PY" -c 'import rich' >/dev/null 2>&1; then
+    VERSION=$("$LAUNCHER" --version 2>&1) || die "installed command failed to run: $VERSION"
+else
+    VERSION="$NAME (not verified: 'rich' is missing)"
 fi
 
 echo
 echo "Installed: $VERSION"
 echo "  command:  $LAUNCHER"
+echo "  banner:   $BANNER"
 echo "  package:  $SHARE_DIR"
 echo "  python:   $PY_PATH"
 echo "  config:   ${RUN_CONFIG:-$HOME/.run/config}"
@@ -431,23 +563,24 @@ elif [ "$NO_SKILLS" = 1 ]; then
     echo "  skills:   not changed (--no-skills)"
 fi
 if [ "$RC_UPDATED" = 1 ]; then
-    echo "  shell:    $RC_FILE (agent-run alias added)"
+    echo "  shell:    $RC_FILE ($NAME alias added)"
 elif [ "$NO_RC" = 1 ]; then
     echo "  shell:    not changed (--no-rc)"
 fi
 echo
 if [ "$RC_UPDATED" = 1 ]; then
-    echo "Reload your shell to use agent-run:"
+    echo "Reload your shell to use $NAME:"
     echo "  . \"$RC_FILE\"    # or open a new terminal"
     echo
 fi
 echo "Get started:"
-echo "  agent-run --help"
-echo "  agent-run --init-config"
-echo "  agent-run --provider ollama"
-echo "  agent-run --provider openai gpt-4o"
-echo "  agent-run --provider anthropic claude-sonnet-4-5"
-echo "  agent-run --provider custom my-model --base-url http://127.0.0.1:8000/v1"
+echo "  $NAME --help"
+echo "  $NAME --init-config"
+echo "  $NAME --customize          # change the command name and banner header"
+echo "  $NAME --provider ollama"
+echo "  $NAME --provider openai gpt-4o"
+echo "  $NAME --provider anthropic claude-sonnet-4-5"
+echo "  $NAME --provider custom my-model --base-url http://127.0.0.1:8000/v1"
 echo
 
 if [ "$CLEAN" = 1 ]; then
