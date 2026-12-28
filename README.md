@@ -1,0 +1,211 @@
+# agent-run
+
+A Rich-powered terminal coding agent with streaming output, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
+
+## Requirements
+
+- Python 3.11+
+- [`rich`](https://github.com/Textualize/rich) (installed automatically by `install.sh` if missing)
+
+Works on Linux, macOS, and Termux/Android. Pure standard library otherwise (no build step, no virtualenv required).
+
+## Installation
+
+```bash
+git clone https://github.com/YOUR_USERNAME/agent-run.git
+cd agent-run
+./install.sh
+```
+
+The installer:
+
+1. Copies the program to `~/.local/share/agent-run` (or `$PREFIX/share/agent-run` on Termux).
+2. Writes the `agent-run` launcher to `~/.local/bin/agent-run`.
+3. Adds an `agent-run` alias (and a `PATH` entry) to `~/.bashrc` or `~/.zshrc`, based on your `$SHELL` (falls back to `~/.profile`).
+
+Reload your shell, then remove the clone:
+
+```bash
+source ~/.bashrc      # or: source ~/.zshrc
+cd ..
+rm -rf agent-run
+```
+
+Or let the installer remove the clone itself:
+
+```bash
+./install.sh --clean
+```
+
+### Installer options
+
+| Option | Description |
+| --- | --- |
+| `--prefix DIR` | Install prefix (default: `$PREFIX` if set, else `~/.local`) |
+| `--python CMD` | Python interpreter to use (default: `python3`) |
+| `--no-deps` | Skip the automatic `pip install rich` |
+| `--clean` | Remove the cloned repository directory after installing |
+| `--no-rc` | Do not edit any shell rc file |
+| `--rc FILE` | Write the shell entry to `FILE` instead of auto-detecting |
+| `--uninstall` | Remove the launcher, installed package, and shell rc entry (keeps config/history) |
+
+The installer is idempotent: re-running it replaces the managed `# >>> agent-run >>>` block instead of duplicating it.
+
+## Quick start
+
+```bash
+agent-run --init-config     # creates ~/.run/config
+agent-run                   # start open, then use /connect inside
+```
+
+Connect directly from the command line:
+
+```bash
+agent-run --provider ollama
+agent-run --provider openai gpt-4o
+agent-run --provider anthropic claude-sonnet-4-5
+agent-run --provider openrouter anthropic/claude-sonnet-4
+agent-run --provider gemini gemini-2.5-pro
+agent-run --provider deepseek deepseek-chat
+agent-run --provider custom my-model --base-url http://127.0.0.1:8000/v1
+```
+
+Inside the agent:
+
+```text
+/connect <provider> [model]   connect or switch provider (alias /login)
+/connect custom my-model --base-url http://127.0.0.1:8000/v1
+/model [name]                 show or switch the active model
+/models                       list models from the connected provider
+/mode [ask|auto|read-only]    approval mode for edits and commands
+/think [auto|on|off]          request and display model reasoning
+/help                         all commands; /exit or Ctrl+D quits
+```
+
+## Providers
+
+| Provider | Key | Default endpoint |
+| --- | --- | --- |
+| `ollama` | — | `http://127.0.0.1:11434` (native API) |
+| `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com/v1` (native Messages API) |
+| `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` |
+| `gemini` | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `https://api.deepseek.com/v1` |
+| `groq` | `GROQ_API_KEY` | `https://api.groq.com/openai/v1` |
+| `mistral` | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
+| `xai` | `XAI_API_KEY` | `https://api.x.ai/v1` |
+| `together` | `TOGETHER_API_KEY` | `https://api.together.xyz/v1` |
+| `fireworks` | `FIREWORKS_API_KEY` | `https://api.fireworks.ai/inference/v1` |
+| `perplexity` | `PERPLEXITY_API_KEY` | `https://api.perplexity.ai` |
+| `lmstudio` | — | `http://127.0.0.1:1234/v1` |
+| `custom` | `CUSTOM_API_KEY` (optional) | set with `--base-url` or config |
+
+Aliases: `claude` → `anthropic`, `google` → `gemini`, `openai-compatible` → `custom`.
+
+Each provider also supports `<PROVIDER>_BASE_URL` and `<PROVIDER>_MODEL` environment variables (for example `OPENAI_BASE_URL`, `OPENAI_MODEL`; Ollama uses `OLLAMA_HOST`, `OLLAMA_MODEL`, `OLLAMA_API_KEY`). API keys can be set in the environment, in the config file, or entered when prompted on `/connect`.
+
+## Custom OpenAI-compatible APIs
+
+Any provider name you define under `[providers.<name>]` in `~/.run/config` becomes a provider. Unknown names default to `type = "openai"` and work with vLLM, llama.cpp server, LiteLLM, LM Studio, Ollama's `/v1` endpoint, or any SaaS with an OpenAI-compatible API:
+
+```toml
+# ~/.run/config
+provider = "myapi"      # optional startup default
+model = "my-model"
+
+[providers.myapi]
+label = "My API"
+base_url = "https://api.example.com/v1"
+api_key = "sk-..."      # or api_key_env = "MYAPI_API_KEY"
+
+# Optional extras:
+# type = "openai"       # "openai" (default), "anthropic", or "ollama"
+# requires_api_key = true
+# headers = { "X-Custom-Header" = "value" }
+# extra_body = { "some_flag" = true }
+# append_v1 = false     # don't auto-append /v1 when base_url has no path
+```
+
+Then use it:
+
+```bash
+agent-run --provider myapi my-model
+# or inside the agent:
+/connect myapi my-model
+```
+
+A local OpenAI-compatible server without an API key:
+
+```toml
+[providers.local]
+base_url = "http://127.0.0.1:8000/v1"
+requires_api_key = false
+```
+
+Models that a server does not list can still be added or annotated with `[[models]]`:
+
+```toml
+[[models]]
+provider = "myapi"
+name = "my-local-model"
+alias = "local"
+context_length = 128000
+capabilities = ["tools", "thinking"]
+description = "custom model entry"
+```
+
+## Configuration
+
+- Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
+- History: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
+- Skills: `skills/<name>/SKILL.md`, `.run/skills/<name>/SKILL.md`, `.opencode/skills/` in the workspace, or `~/.run/skills/<name>/SKILL.md`.
+
+Global environment overrides:
+
+- `AGENT_RUN_PROVIDER` — provider to connect at startup
+- `AGENT_RUN_MODEL` — model used for the startup connection
+- `RUN_CONFIG` — config file path
+- `NO_COLOR` — disable colored output
+
+## Uninstall
+
+From a clone of the repository:
+
+```bash
+git clone https://github.com/YOUR_USERNAME/agent-run.git
+cd agent-run
+./install.sh --uninstall
+```
+
+This removes the launcher, `PREFIX/share/agent-run`, and the `# >>> agent-run >>>` rc block. Your config (`~/.run/config`) and history are kept. If you no longer have the clone, delete the installed files manually:
+
+```bash
+rm -f ~/.local/bin/agent-run
+rm -rf ~/.local/share/agent-run
+# then remove the "# >>> agent-run >>>" ... "# <<< agent-run <<<" block from your shell rc file
+```
+
+## Repository layout
+
+```text
+agent-run.py             entry script
+agent_run/
+  cli.py                 command-line interface
+  agent.py               coding-agent loop, tools, approvals, history
+  providers.py           Ollama, Anthropic, and OpenAI-compatible providers
+  tools.py               file, search, shell, job, web, ask, subagent, skill tools
+  jobs.py                background shell commands and subagent jobs
+  web.py                 web_search and web_fetch
+  skills.py              skill discovery/loading (SKILL.md frontmatter)
+  mentions.py            @path file attachment expansion
+  commands.py            slash commands, completion, REPL
+  lineedit.py            raw-mode line editor with inline menus
+  config.py              ~/.run/config (TOML) loading and template
+  ui.py                  Rich consoles, logo, palette, live previews
+install.sh               per-user installer with shell rc setup
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

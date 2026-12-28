@@ -1,0 +1,1872 @@
+"""Slash commands, readline integration, and the interactive REPL."""
+
+from __future__ import annotations
+
+import getpass
+import glob
+import json
+import os
+import shlex
+import sys
+import time
+from datetime import datetime
+from typing import Any, Callable
+
+from rich import box
+from rich.console import Group
+from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    DownloadColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeRemainingColumn,
+    TransferSpeedColumn,
+)
+from rich.table import Table
+from rich.text import Text
+
+from .agent import Agent
+from .lineedit import MenuEntry, edit_line, editor_available
+from .tools import SKIP_DIRS
+from .providers import (
+    ModelInfo,
+    ProviderError,
+    make_provider,
+    provider_names,
+    provider_spec,
+    provider_specs,
+    resolve_model,
+)
+from .ui import (
+    ACCENT,
+    CYAN,
+    GREEN,
+    GUTTER,
+    MUTED,
+    RED,
+    VIOLET,
+    YELLOW,
+    UI,
+    continues_on_next_line,
+    format_size,
+    parse_option_value,
+    readline,
+    short_count,
+    think_label,
+)
+
+# --------------------------------------------------------------------------- #
+# Models table
+# --------------------------------------------------------------------------- #
+
+def print_model_table(
+    ui: UI,
+    models: list[ModelInfo],
+    active: str | None = None,
+    provider: str | None = None,
+) -> None:
+    rows: list[tuple[str, str, str, str, str, str]] = []
+    for model in models:
+        rows.append(
+            (
+                model.name,
+                model.params or "?",
+                model.quant or "?",
+                format_size(model.size) if model.size else "?",
+                short_count(model.context_length) if model.context_length else "?",
+                ", ".join(model.capabilities),
+            )
+        )
+    if not rows:
+        where = f" from {provider}" if provider else ""
+        ui.note(f"no models{where} — pull one with /pull <name> or set a model with /model <name>")
+        return
+
+    titles = {
+        "params": "params",
+        "quant": "quant",
+        "size": "size",
+        "context": "ctx",
+        "capabilities": "capabilities",
+    }
+    indexes = {"params": 1, "quant": 2, "size": 3, "context": 4, "capabilities": 5}
+    widths = {
+        key: max([len(title)] + [len(row[indexes[key]]) for row in rows])
+        for key, title in titles.items()
+    }
+    widths["model"] = max([len("model")] + [len(row[0]) for row in rows])
+    available = max(ui.console.width - 4, 20)
+    active_cost = 3 if active is not None else 0
+
+    def table_cost(columns: list[str]) -> int:
+        return active_cost + sum(widths[c] + 2 for c in ["model"] + columns)
+
+    drop_order = ["capabilities", "context", "quant", "params", "size"]
+    columns = ["params", "quant", "size", "context", "capabilities"]
+    for optional in drop_order:
+        if optional in columns and all(row[indexes[optional]] in ("", "?") for row in rows):
+            columns.remove(optional)
+    while columns and table_cost(columns) > available:
+        removable = [key for key in drop_order if key in columns]
+        if not removable:
+            break
+        columns.remove(removable[0])
+
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        header_style=f"bold {MUTED}",
+        padding=(0, 1),
+        show_edge=False,
+    )
+    if active is not None:
+        table.add_column("", width=1)
+    other_cost = active_cost + sum(widths[c] + 2 for c in columns) + 2
+    max_name_width = max(8, available - other_cost)
+    table.add_column("model", no_wrap=True, overflow="ellipsis", max_width=max_name_width)
+    for key in columns:
+        justify = "right" if key in ("params", "size", "context") else "left"
+        table.add_column(titles[key], justify=justify, no_wrap=True)
+    for name, params, quant, size, context, caps in rows:
+        cells: list[Any] = []
+        if active is not None:
+            selected = name == active
+            cells.append(Text("●", style=f"bold {ACCENT}") if selected else Text(" "))
+            cells.append(
+                Text(name, style=f"bold {ACCENT}" if selected else "", overflow="ellipsis")
+            )
+        else:
+            cells.append(Text(name, style="bold", overflow="ellipsis"))
+        values = {
+            "params": params,
+            "quant": quant,
+            "size": size,
+            "context": context,
+            "capabilities": caps,
+        }
+        for key in columns:
+            cells.append(Text(values[key], style=MUTED))
+        table.add_row(*cells)
+    title = f"[bold {ACCENT}]models[/]"
+    if provider:
+        title += f" [dim]· {provider}[/]"
+    ui.console.print(
+        Panel(
+            table,
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=title,
+            title_align="left",
+            padding=(0, 1),
+        )
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
+
+def cmd_jobs(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    jobs = agent.jobs
+    jobs.poll_all()
+    parts = arg.split()
+    if parts:
+        action = parts[0].lower()
+        if action in ("output", "kill") and len(parts) >= 2:
+            raw_id = parts[1].lstrip("#")
+            try:
+                job_id = int(raw_id)
+            except ValueError:
+                ui.print_error(f"invalid job id {parts[1]!r}")
+                return
+            job = jobs.get(job_id)
+            if job is None:
+                ui.print_error(f"no background job with id {job_id}")
+                return
+            if action == "output":
+                output = jobs.read(job, full=True)
+                header = Text()
+                header.append(f"job #{job.id}", style=f"bold {ACCENT}")
+                header.append(
+                    f"  {job.status()} · {job.elapsed():.1f}s · {job.kind}: {job.description}",
+                    style=MUTED,
+                )
+                ui.console.print(header)
+                ui.console.print(Text(output if output else "(no output)"))
+                return
+            if job.kind != "command":
+                ui.print_error(f"job #{job.id} is a {job.kind} job and cannot be killed")
+                return
+            try:
+                message = jobs.kill(job)
+            except ValueError as exc:
+                ui.print_error(str(exc))
+                return
+            ui.ok(message)
+            return
+        ui.print_error("usage: /jobs [output <id> | kill <id>]")
+        return
+
+    all_jobs = jobs.jobs()
+    if not all_jobs:
+        ui.note("no background jobs — Ctrl+B moves a running command to the background")
+        return
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        show_edge=False,
+        padding=(0, 2),
+        header_style=f"bold {MUTED}",
+    )
+    table.add_column("id", no_wrap=True)
+    table.add_column("status", no_wrap=True)
+    table.add_column("time", justify="right", no_wrap=True)
+    table.add_column("job", overflow="fold")
+    for job in all_jobs:
+        if not job.done:
+            status_cell = Text("running", style=f"bold {YELLOW}")
+        elif job.ok:
+            status_cell = Text(job.status(), style=GREEN)
+        else:
+            status_cell = Text(job.status(), style=RED)
+        description = (
+            job.description
+            if job.kind == "command"
+            else f"{job.kind} · {job.description}"
+        )
+        table.add_row(
+            Text(f"#{job.id}", style=f"bold {ACCENT}"),
+            status_cell,
+            Text(f"{job.elapsed():.1f}s", style=MUTED),
+            Text(description),
+        )
+    hint = Text(
+        "/jobs output <id>  ·  /jobs kill <id>  ·  job_output/kill_job tools read and stop jobs",
+        style=MUTED,
+    )
+    ui.console.print(
+        Panel(
+            Group(table, Text(""), hint),
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=f"[bold {ACCENT}]jobs[/]",
+            title_align="left",
+            padding=(0, 1),
+        )
+    )
+
+
+def cmd_skills(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    library = agent.tools.skills
+    library.reload()
+    name = arg.strip()
+    if name:
+        skill = library.get(name)
+        if skill is None:
+            available = ", ".join(library.names()) or "(none)"
+            ui.print_error(f"unknown skill {name!r} — available: {available}")
+            return
+        head = Text()
+        head.append(skill.name, style=f"bold {ACCENT}")
+        if skill.description:
+            head.append(f"  ·  {skill.description}", style=MUTED)
+        head.append(f"  ·  {skill.source}", style=MUTED)
+        ui.console.print(head)
+        ui.console.print(Text(""))
+        ui.console.print(Text(skill.content))
+        return
+    if not library.skills:
+        ui.note(
+            "no skills found — add skills/<name>/SKILL.md in the workspace or "
+            "~/.run/skills/<name>/SKILL.md"
+        )
+        return
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        show_edge=False,
+        padding=(0, 2),
+        header_style=f"bold {MUTED}",
+    )
+    table.add_column("skill", no_wrap=True)
+    table.add_column("description", overflow="fold")
+    table.add_column("source", no_wrap=True)
+    for skill in library.skills:
+        table.add_row(
+            Text(skill.name, style=f"bold {ACCENT}"),
+            Text(skill.description or "", style=MUTED),
+            Text(skill.source, style=MUTED),
+        )
+    hint = Text(
+        "/skills <name> shows full instructions  ·  the model loads skills with the skill tool",
+        style=MUTED,
+    )
+    ui.console.print(
+        Panel(
+            Group(table, Text(""), hint),
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=f"[bold {ACCENT}]skills[/]",
+            title_align="left",
+            padding=(0, 1),
+        )
+    )
+
+
+def cmd_help(agent: Agent, _arg: str) -> None:
+    ui = agent.ui
+    tool_note = "enabled" if agent.tools_active() else "disabled"
+    rows = [
+        ("Chat", "/help", "show this help"),
+        ("Chat", "/clear", "clear the conversation (alias: /reset)"),
+        ("Chat", "/undo", "remove the last user turn, including its tool calls"),
+        ("Chat", "/retry", "regenerate the last reply (alias: /regenerate)"),
+        ("Chat", "/exit", "quit the session (aliases: /quit, /bye)"),
+        (
+            "Connection",
+            "/connect [provider] [model]",
+            "connect to a provider (alias: /login); options: --base-url URL",
+        ),
+        ("Connection", "/logout", "disconnect from the current provider and drop the session key"),
+        (
+            "Model",
+            "/models",
+            "list models from the connected provider"
+            + (f" ({agent.provider.label})" if agent.provider is not None else ""),
+        ),
+        ("Model", "/model [name]", "show or switch the active model"),
+        ("Model", "/provider [name] [model]", "show providers, or switch/connect to one"),
+        ("Model", "/pull <name>", "download an Ollama model, e.g. /pull qwen2.5:7b"),
+        ("Agent", "/tools", f"list workspace tools ({tool_note})"),
+        ("Agent", "/jobs [output|kill <id>]", "list, read, or stop background jobs (Ctrl+B backgrounds a running command)"),
+        ("Agent", "/skills [name]", "list available skills or show one skill's instructions"),
+        ("Agent", "/mode [ask|auto|read-only]", "approval mode for file edits and commands"),
+        ("Agent", "/system [prompt]", "show, set, or clear (/system clear) extra instructions"),
+        ("Agent", "/think [auto|on|off]", "request and display model thinking"),
+        ("Agent", "/options [k=v ...]", "show/set generation options (/options reset)"),
+        ("Session", "/stats", "show session and last-round stats"),
+        ("Session", "/save [path]", "save the conversation to JSON"),
+        ("Session", "/load <path>", "load a conversation from JSON"),
+    ]
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        show_edge=False,
+        padding=(0, 2),
+        header_style=f"bold {MUTED}",
+    )
+    table.add_column("", style=MUTED, no_wrap=True)
+    table.add_column("command", no_wrap=True)
+    table.add_column("description", overflow="fold")
+    last_group = None
+    for group, command, description in rows:
+        group_cell = Text(group, style=f"bold {VIOLET}") if group != last_group else Text("")
+        last_group = group
+        table.add_row(group_cell, Text(command, style=f"bold {ACCENT}"), Text(description))
+    hint = Text(
+        "Tab completes commands, models, providers, paths, and @files  ·  @path attaches workspace files to a message  ·  Ctrl+B backgrounds a running command  ·  \\ continues on the next line  ·  // sends a literal / message",
+        style=MUTED,
+    )
+    if agent.provider is None:
+        hint.append("\nStart open: connect with /connect <provider> [model] or /login.", style=MUTED)
+    ui.console.print(
+        Panel(
+            Group(table, Text(""), hint),
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=f"[bold {ACCENT}]help[/]",
+            title_align="left",
+            padding=(0, 1),
+        )
+    )
+
+
+def _providers_overview(agent: Agent) -> Table:
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        show_edge=False,
+        padding=(0, 2),
+        header_style=f"bold {MUTED}",
+    )
+    table.add_column("", width=1)
+    table.add_column("provider", no_wrap=True)
+    table.add_column("endpoint", overflow="ellipsis")
+    table.add_column("auth", no_wrap=True)
+    for spec in provider_specs(agent.config):
+        name = spec.name
+        cfg = agent.provider_configs.get(name, {})
+        override = cfg.get("base_url") or agent.config.base_url(name)
+        current = agent.provider is not None and agent.provider.name == name
+        if current and agent.provider is not None:
+            endpoint = agent.provider.base_url
+        else:
+            try:
+                endpoint = make_provider(
+                    name,
+                    base_url=override,
+                    timeout=1.0,
+                    settings=agent.config.provider_settings(name),
+                    config=agent.config,
+                ).base_url
+            except ProviderError:
+                endpoint = override or spec.resolve_base() or "(set base_url)"
+        marker = Text("●", style=f"bold {ACCENT}") if current else Text(" ")
+        auth_bits: list[str] = []
+        if cfg.get("api_key"):
+            auth_bits.append("session key")
+        if agent.config.has_api_key(name):
+            auth_bits.append("config key")
+        for env_name in (spec.env_key, *spec.env_key_aliases):
+            if env_name and os.environ.get(env_name):
+                auth_bits.append(env_name)
+                break
+        if spec.local:
+            auth = "local" if not auth_bits else ", ".join(auth_bits)
+        elif not spec.requires_api_key:
+            auth = ", ".join(auth_bits) if auth_bits else "no key needed"
+        elif not auth_bits:
+            auth = "prompt on connect"
+        else:
+            auth = ", ".join(auth_bits)
+        table.add_row(
+            marker,
+            Text(spec.label, style=f"bold {ACCENT}" if current else "bold"),
+            Text(endpoint, style=MUTED),
+            Text(auth, style=MUTED),
+        )
+    return table
+
+
+def connect_agent(
+    agent: Agent,
+    provider_name: str,
+    model: str = "",
+    base_url: str | None = None,
+    api_key: str | None = None,
+    quiet: bool = False,
+) -> bool:
+    """Create a provider connection and attach it to the agent.
+
+    Handles API key prompting, Ollama model validation, and model defaults
+    without failing just because several models are installed.
+    """
+    ui = agent.ui
+    spec = provider_spec(provider_name, agent.config, base_url=base_url)
+    if spec is None:
+        ui.print_error(
+            f"unknown provider {provider_name!r} — choose from: {', '.join(provider_names(agent.config))}"
+        )
+        return False
+    name = spec.name
+    cfg = agent.provider_configs.get(name, {})
+    eff_base = base_url if base_url is not None else cfg.get("base_url")
+    if eff_base is None:
+        eff_base = agent.config.base_url(name)
+    eff_key = api_key if api_key is not None else cfg.get("api_key")
+    if eff_key is None:
+        eff_key = agent.config.api_key(name)
+    try:
+        provider = make_provider(
+            name,
+            base_url=eff_base,
+            api_key=eff_key,
+            timeout=agent.timeout,
+            settings=agent.config.provider_settings(name),
+            model_overrides=agent.config.models_for(name),
+            config=agent.config,
+        )
+    except ProviderError as exc:
+        ui.print_error(str(exc))
+        return False
+
+    if provider.requires_api_key and not provider.api_key:
+        key_hint = provider.env_key or f"api_key in [providers.{name}]"
+        if sys.stdin.isatty():
+            try:
+                entered = getpass.getpass(
+                    f"{provider.label} API key (blank to cancel): "
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                ui.console.print()
+                ui.print_error("connection cancelled")
+                return False
+            if not entered:
+                ui.print_error(
+                    f"an API key is required for {provider.label} — set {key_hint} or pass --api-key"
+                )
+                return False
+            provider.api_key = entered
+            eff_key = entered
+        else:
+            ui.print_error(
+                f"no API key for {provider.label} — set {key_hint} or pass --api-key"
+            )
+            return False
+
+    previous_model = (
+        agent.model
+        if agent.provider is not None and agent.provider.name == name
+        else ""
+    )
+    candidate = (model or "").strip() or previous_model
+    if not candidate and provider.env_model:
+        candidate = (os.environ.get(provider.env_model) or "").strip()
+
+    models: list[ModelInfo] = []
+    if provider.supports_pull:
+        try:
+            models = provider.list_models()
+        except ProviderError as exc:
+            ui.print_error(f"cannot connect to {provider.label} at {provider.base_url}: {exc}")
+            return False
+        names = [m.name for m in models]
+        if candidate:
+            match = resolve_model(candidate, models)
+            if match is None:
+                ui.print_error(
+                    f"model {candidate!r} is not installed on {provider.base_url}"
+                )
+                if names:
+                    ui.console.print(
+                        Text.assemble(("installed models: ", MUTED), (", ".join(names), ""))
+                    )
+                ui.console.print(
+                    Text.assemble(
+                        ("pull it first:    ", MUTED),
+                        ("/pull " + candidate, f"bold {ACCENT}"),
+                    )
+                )
+                return False
+            candidate = match.name
+        elif len(names) == 1:
+            candidate = names[0]
+        # Several installed with no choice: stay connected, pick one via /model.
+    else:
+        try:
+            models = provider.list_models()
+        except ProviderError as exc:
+            if not candidate:
+                ui.print_error(str(exc))
+                return False
+            models = []
+        names = [m.name for m in models]
+        if candidate:
+            match = resolve_model(candidate, models)
+            if match is not None:
+                candidate = match.name
+        elif len(names) == 1:
+            candidate = names[0]
+
+    agent.set_provider(provider)
+    agent.models_cache = models or None
+    agent.provider_configs[name] = {"base_url": eff_base, "api_key": eff_key or None}
+
+    if candidate:
+        entry = next((m for m in models if m.name == candidate), None)
+        agent.set_model(candidate, entry)
+        if entry is None or provider.supports_pull:
+            agent._refresh_model_info()
+        if not quiet:
+            info = agent.model_info
+            bits: list[str] = []
+            if info is not None and info.meta_line():
+                bits.append(info.meta_line())
+            if info is not None and info.context_length:
+                bits.append(f"{short_count(info.context_length)} ctx")
+            suffix = f" · model: {candidate}" + (
+                f" ({' · '.join(bits)})" if bits else ""
+            )
+            ui.ok(f"connected: {provider.label} · {provider.base_url}{suffix}")
+        return True
+
+    agent.model = ""
+    agent.model_info = None
+    if not quiet:
+        ui.ok(f"connected: {provider.label} · {provider.base_url}")
+        if not models:
+            if provider.supports_pull:
+                ui.warn("no models installed — pull one with /pull <name>")
+            else:
+                ui.warn("no models listed — choose one with /model <name>")
+        else:
+            ui.warn("no model selected — choose one with /model <name>")
+            print_model_table(ui, models, provider=name)
+    return True
+
+
+def cmd_connect(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    text = arg.strip()
+    if not text:
+        if agent.provider is not None:
+            ui.note(
+                f"connected to {agent.provider.label} ({agent.provider.base_url}) — "
+                "/logout to disconnect, or pick another provider below"
+            )
+        usage_grid = Table.grid(padding=(0, 2))
+        usage_grid.add_column(style=MUTED, no_wrap=True)
+        usage_grid.add_column()
+        usage_grid.add_row(
+            "usage", Text("/connect <provider> [model] [--base-url URL]", style=MUTED)
+        )
+        usage_grid.add_row("aliases", Text("/login", style=MUTED))
+        usage_grid.add_row(
+            "examples",
+            Text(
+                "/connect ollama  ·  /connect openai gpt-4o  ·  "
+                "/connect anthropic claude-sonnet-4-5  ·  "
+                "/connect custom my-model --base-url http://127.0.0.1:8000/v1",
+                style=MUTED,
+            ),
+        )
+        cfg_path = str(agent.config.path) if agent.config.path else "~/.run/config"
+        usage_grid.add_row(
+            "api keys",
+            Text(
+                f"read from <PROVIDER>_API_KEY (e.g. OPENAI_API_KEY), {cfg_path}, "
+                "or entered when prompted; /logout drops the session key",
+                style=MUTED,
+            ),
+        )
+        usage_grid.add_row(
+            "config",
+            Text(
+                f"{cfg_path} — provider endpoints, keys, default model, custom "
+                "[providers.<name>] and [[models]]",
+                style=MUTED,
+            ),
+        )
+        ui.console.print(
+            Panel(
+                Group(_providers_overview(agent), Text(""), usage_grid),
+                box=box.ROUNDED,
+                border_style=GUTTER,
+                title=f"[bold {ACCENT}]connect[/]",
+                title_align="left",
+                padding=(0, 2),
+            )
+        )
+        return
+
+    try:
+        tokens = shlex.split(text)
+    except ValueError as exc:
+        ui.print_error(f"could not parse arguments: {exc}")
+        return
+    positional: list[str] = []
+    base_url: str | None = None
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("--base-url", "--host"):
+            if index + 1 >= len(tokens):
+                ui.print_error("--base-url needs a URL")
+                return
+            base_url = tokens[index + 1]
+            index += 2
+            continue
+        if token.startswith("--base-url="):
+            base_url = token.split("=", 1)[1]
+            index += 1
+            continue
+        if token == "--api-key" or token.startswith("--api-key="):
+            ui.print_error(
+                "API keys are read from the environment or prompted on connect — do not type them in chat"
+            )
+            return
+        if token.startswith("--"):
+            ui.print_error(f"unknown option {token!r}")
+            return
+        positional.append(token)
+        index += 1
+    if not positional or len(positional) > 2:
+        ui.print_error("usage: /connect <provider> [model] [--base-url URL]")
+        return
+    provider_name = positional[0]
+    model = positional[1] if len(positional) > 1 else ""
+    connect_agent(agent, provider_name, model, base_url=base_url)
+
+
+def cmd_logout(agent: Agent, _arg: str) -> None:
+    ui = agent.ui
+    if agent.provider is None:
+        ui.note("not connected")
+        return
+    label = agent.provider.label
+    endpoint = agent.provider.base_url
+    model = agent.model
+    agent.disconnect()
+    ui.ok(f"logged out of {label} ({endpoint})")
+    if model:
+        ui.note(f"detached model: {model}")
+    ui.note("use /connect (or /login) to connect to a provider")
+
+
+def cmd_models(agent: Agent, _arg: str) -> None:
+    if agent.provider is None:
+        agent.ui.print_error("not connected — use /connect <provider> first")
+        return
+    try:
+        models = agent.refresh_models()
+    except ProviderError as exc:
+        agent.ui.print_error(str(exc))
+        return
+    agent._refresh_model_info()
+    print_model_table(
+        agent.ui, models, active=agent.model or None, provider=agent.provider.name
+    )
+
+
+def _set_model_for_provider(agent: Agent, provider_name: str, name: str) -> bool:
+    """Switch the agent's model, validating against installed models for Ollama."""
+    ui = agent.ui
+    if agent.provider is None:
+        ui.print_error("not connected — use /connect <provider> [model] first")
+        return False
+    if agent.provider.supports_pull or provider_name == "ollama":
+        try:
+            models = agent.refresh_models()
+        except ProviderError as exc:
+            ui.print_error(str(exc))
+            return False
+        names = [model.name for model in models]
+        match = resolve_model(name, models)
+        if match is None:
+            ui.print_error(f"model {name!r} is not installed on {agent.provider.base_url}")
+            if names:
+                ui.console.print(
+                    Text.assemble(("installed models: ", MUTED), (", ".join(names), ""))
+                )
+            ui.console.print(
+                Text.assemble(
+                    ("pull it first:    ", MUTED), ("/pull " + name, f"bold {ACCENT}")
+                )
+            )
+            return False
+        agent.set_model(match.name, match)
+        if match.context_length is None:
+            agent._refresh_model_info()
+        meta = agent.model_info.meta_line() if agent.model_info else ""
+        ui.ok(f"model: {agent.model}" + (f" ({meta})" if meta else ""))
+        return True
+    match = resolve_model(name, agent.models_cache or [])
+    agent.set_model(match.name if match is not None else name, match)
+    info = agent.model_info
+    bits = ""
+    if info is not None:
+        bits = info.meta_line()
+        if info.context_length:
+            bits += (" · " if bits else "") + f"{short_count(info.context_length)} ctx"
+        if info.capabilities:
+            bits += (" · " if bits else "") + ", ".join(info.capabilities)
+    ui.ok(f"model: {agent.model}" + (f" ({bits})" if bits else ""))
+    return True
+
+
+def cmd_model(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    name = arg.strip()
+    if not name:
+        if agent.provider is None:
+            ui.console.print(
+                Text.assemble(
+                    ("model: ", MUTED),
+                    ("(none)", MUTED),
+                    ("  ·  not connected — use /connect <provider>", MUTED),
+                )
+            )
+            return
+        ui.console.print(
+            Text.assemble(("model: ", MUTED), (agent.model or "(none)", f"bold {ACCENT}"))
+        )
+        info = agent.model_info
+        if info is not None:
+            bits = info.meta_line()
+            if info.context_length:
+                bits += (" · " if bits else "") + f"{short_count(info.context_length)} ctx"
+            if info.capabilities:
+                bits += (" · " if bits else "") + ", ".join(info.capabilities)
+            if bits:
+                ui.console.print(Text.assemble(("       ", ""), (bits, MUTED)))
+        return
+    if agent.provider is None:
+        ui.print_error("not connected — use /connect <provider> [model] first")
+        return
+    _set_model_for_provider(agent, agent.provider.name, name)
+
+
+def cmd_provider(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    text = arg.strip()
+    if not text:
+        grid = Table.grid(padding=(0, 2))
+        grid.add_column(style=MUTED, no_wrap=True)
+        grid.add_column()
+        if agent.provider is None:
+            grid.add_row("provider", Text("not connected", style=MUTED))
+            grid.add_row("model", Text("(none)", style=MUTED))
+        else:
+            grid.add_row(
+                "provider",
+                Text(
+                    f"{agent.provider.label} ({agent.provider.name})",
+                    style=f"bold {ACCENT}",
+                ),
+            )
+            grid.add_row("endpoint", agent.provider.base_url)
+            grid.add_row(
+                "model",
+                Text(
+                    agent.model or "(none)",
+                    style=f"bold {ACCENT}" if agent.model else MUTED,
+                ),
+            )
+        grid.add_row(
+            "switch",
+            Text("/provider <name> [model]  ·  /connect  ·  /logout", style=MUTED),
+        )
+        ui.console.print(
+            Panel(
+                Group(grid, Text(""), _providers_overview(agent)),
+                box=box.ROUNDED,
+                border_style=GUTTER,
+                title=f"[bold {ACCENT}]provider[/]",
+                title_align="left",
+                padding=(1, 2),
+            )
+        )
+        return
+    cmd_connect(agent, text)
+
+
+def cmd_tools(agent: Agent, _arg: str) -> None:
+    ui = agent.ui
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        show_edge=False,
+        padding=(0, 2),
+        header_style=f"bold {MUTED}",
+    )
+    table.add_column("tool", no_wrap=True)
+    table.add_column("approval", no_wrap=True)
+    table.add_column("description", overflow="fold")
+    state_styles = {
+        "auto": GREEN,
+        "ask": YELLOW,
+        "blocked": RED,
+        "disabled": MUTED,
+    }
+    for name, description, state in agent.tools_status():
+        table.add_row(
+            Text(name, style=f"bold {CYAN}"),
+            Text(state, style=f"bold {state_styles.get(state, MUTED)}"),
+            Text(description, style=MUTED),
+        )
+    note_bits = [
+        f"mode: {agent.mode_label()}",
+        f"workspace: {agent.workspace}",
+    ]
+    if not agent.tools_enabled:
+        note_bits.append("tools disabled by --no-tools")
+    elif agent.model_info is not None and not agent.model_info.supports_tools:
+        note_bits.append(f"{agent.model} does not advertise tool support")
+    ui.console.print(
+        Panel(
+            Group(table, Text(""), Text("  ·  ".join(note_bits), style=MUTED)),
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=f"[bold {ACCENT}]tools[/]",
+            title_align="left",
+            padding=(0, 1),
+        )
+    )
+
+
+def cmd_mode(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    text = arg.strip().lower()
+    if not text:
+        grid = Table.grid(padding=(0, 2))
+        grid.add_column(no_wrap=True)
+        grid.add_column()
+        for key, description in [
+            ("ask", "confirm file edits and commands; read-only tools run automatically"),
+            ("auto", "run every tool without confirmation (yolo)"),
+            ("read-only", "deny all file edits and commands"),
+        ]:
+            selected = key == agent.mode
+            label = Text()
+            label.append("● " if selected else "  ", style=f"bold {ACCENT}")
+            label.append(key, style=f"bold {ACCENT}" if selected else "")
+            grid.add_row(label, Text(description, style=MUTED))
+        ui.console.print(
+            Panel(
+                Group(Text.assemble(("current mode: ", MUTED), (agent.mode_label(), "")), Text(""), grid),
+                box=box.ROUNDED,
+                border_style=GUTTER,
+                title=f"[bold {ACCENT}]mode[/]",
+                title_align="left",
+                padding=(0, 2),
+            )
+        )
+        return
+    if text in ("yolo", "y"):
+        text = "auto"
+    if not agent.set_mode(text):
+        ui.print_error("usage: /mode [ask|auto|read-only]")
+        return
+    ui.ok(f"mode: {agent.mode_label()}")
+    if agent.mode == "auto":
+        ui.note("tools will run without asking for confirmation")
+    elif agent.mode == "read-only":
+        ui.note("edits and commands are blocked; read-only tools still work")
+
+
+def cmd_system(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    if arg == "":
+        ui.console.print(
+            Panel(
+                Text(agent.system_prompt()),
+                box=box.ROUNDED,
+                border_style=GUTTER,
+                title=f"[bold {ACCENT}]system prompt[/]",
+                title_align="left",
+                padding=(0, 2),
+            )
+        )
+        return
+    new_prompt = arg.strip()
+    if new_prompt.lower() == "clear":
+        agent.extra_system = ""
+        ui.ok("extra instructions cleared (base coding prompt kept)")
+        return
+    agent.extra_system = new_prompt
+    ui.ok("extra instructions set (applies to the whole conversation, including earlier turns)")
+
+
+def cmd_clear(agent: Agent, _arg: str) -> None:
+    agent.clear()
+    agent.ui.ok("conversation cleared")
+
+
+def cmd_undo(agent: Agent, _arg: str) -> None:
+    removed = agent.undo()
+    if removed:
+        agent.ui.ok(f"removed {removed} message{'s' if removed != 1 else ''}")
+    else:
+        agent.ui.note("nothing to undo")
+
+
+def cmd_retry(agent: Agent, _arg: str) -> None:
+    if not agent.retry():
+        agent.ui.note("nothing to retry — send a message first")
+
+
+def cmd_options(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    text = arg.strip()
+    if not text:
+        if not agent.options:
+            ui.note("generation options: defaults")
+            return
+        ui.console.print(Text("generation options", style=f"bold {MUTED}"))
+        width = max(len(key) for key in agent.options)
+        for key in sorted(agent.options):
+            line = Text("  ")
+            line.append(key.ljust(width), style=CYAN)
+            line.append(" = ", style="dim")
+            line.append(json.dumps(agent.options[key], ensure_ascii=False))
+            ui.console.print(line)
+        return
+    if text.lower() in ("reset", "clear", "default"):
+        agent.options.clear()
+        ui.ok("generation options reset to defaults")
+        return
+    for token in text.split():
+        if "=" not in token:
+            ui.print_error(f"expected key=value, got {token!r}")
+            continue
+        key, _, raw = token.partition("=")
+        key = key.strip()
+        if not key:
+            ui.print_error(f"expected key=value, got {token!r}")
+            continue
+        value = parse_option_value(raw)
+        agent.options[key] = value
+        line = Text("  ")
+        line.append(key, style=CYAN)
+        line.append(" = ", style="dim")
+        line.append(json.dumps(value, ensure_ascii=False))
+        ui.console.print(line)
+
+
+def cmd_think(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    text = arg.strip().lower()
+    if not text:
+        ui.console.print(
+            Text.assemble(("thinking: ", MUTED), (think_label(agent.think), ""))
+        )
+        return
+    mapping: dict[str, bool | None] = {
+        "auto": None,
+        "on": True,
+        "off": False,
+        "true": True,
+        "false": False,
+        "1": True,
+        "0": False,
+    }
+    if text not in mapping:
+        ui.print_error("usage: /think [auto|on|off]")
+        return
+    agent.think = mapping[text]
+    ui.ok(f"thinking: {think_label(agent.think)}")
+    if (
+        agent.think is True
+        and agent.model_info is not None
+        and agent.model_info.capabilities
+        and "thinking" not in agent.model_info.capabilities
+    ):
+        ui.note(f"{agent.model} does not advertise the thinking capability")
+
+
+def cmd_stats(agent: Agent, _arg: str) -> None:
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style=MUTED, no_wrap=True)
+    grid.add_column()
+    if agent.provider is None:
+        grid.add_row("provider", Text("not connected", style=MUTED))
+        grid.add_row("endpoint", "—")
+        grid.add_row("model", Text("(none)", style=MUTED))
+    else:
+        grid.add_row(
+            "provider",
+            Text(f"{agent.provider.label} ({agent.provider.name})", style=f"bold {ACCENT}"),
+        )
+        grid.add_row("endpoint", agent.provider.base_url)
+        grid.add_row(
+            "model",
+            Text(
+                agent.model or "(none)",
+                style=f"bold {ACCENT}" if agent.model else MUTED,
+            ),
+        )
+    grid.add_row("workspace", str(agent.workspace))
+    grid.add_row("mode", agent.mode_label())
+    users = sum(1 for m in agent.messages if m.get("role") == "user")
+    assistants = sum(1 for m in agent.messages if m.get("role") == "assistant")
+    tool_msgs = sum(1 for m in agent.messages if m.get("role") == "tool")
+    grid.add_row("messages", f"{users} user, {assistants} assistant, {tool_msgs} tool")
+    grid.add_row(
+        "tools",
+        f"{len(agent.tools.names())} available" if agent.tools_active() else "disabled",
+    )
+    grid.add_row(
+        "system",
+        "base coding prompt + extra instructions"
+        if agent.extra_system.strip()
+        else "base coding prompt",
+    )
+    grid.add_row("thinking", think_label(agent.think))
+    options_text = (
+        json.dumps(agent.options, ensure_ascii=False) if agent.options else "(defaults)"
+    )
+    grid.add_row("options", options_text)
+    ctx_total = agent.context_window()
+    if ctx_total:
+        note = " (num_ctx)" if isinstance(agent.options.get("num_ctx"), int) else ""
+        grid.add_row("window", f"{short_count(ctx_total)} tokens{note}")
+    stats = agent.stats
+    if not stats:
+        grid.add_row("last reply", "(none yet)")
+    elif "last_error" in stats:
+        grid.add_row("last reply", Text(f"failed — {stats['last_error']}", style=RED))
+    else:
+        bits: list[str] = []
+        if "prompt_tokens" in stats:
+            bits.append(f"{stats['prompt_tokens']} prompt tokens")
+        if "completion_tokens" in stats:
+            bits.append(f"{stats['completion_tokens']} completion tokens")
+        if "tokens_per_second" in stats:
+            bits.append(f"{stats['tokens_per_second']} tok/s")
+        if "total_seconds" in stats:
+            bits.append(f"{stats['total_seconds']}s")
+        if stats.get("interrupted"):
+            bits.append("interrupted")
+        grid.add_row("last reply", ", ".join(bits) if bits else "(no stats reported)")
+        if ctx_total and "prompt_tokens" in stats and "completion_tokens" in stats:
+            used = stats["prompt_tokens"] + stats["completion_tokens"]
+            grid.add_row("context", agent.usage_bar(used, ctx_total))
+    agent.ui.console.print(
+        Panel(
+            grid,
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=f"[bold {ACCENT}]session[/]",
+            title_align="left",
+            padding=(1, 2),
+        )
+    )
+
+
+def cmd_save(agent: Agent, arg: str) -> None:
+    path = arg.strip() or f"agent-run-{datetime.now():%Y%m%d-%H%M%S}.json"
+    payload = agent.save_payload()
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+    except OSError as exc:
+        agent.ui.print_error(f"could not save to {path}: {exc}")
+        return
+    agent.ui.ok(f"saved {len(agent.messages)} messages to {path}")
+
+
+def cmd_load(agent: Agent, arg: str) -> None:
+    path = arg.strip()
+    if not path:
+        agent.ui.print_error("usage: /load <path>")
+        return
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError as exc:
+        agent.ui.print_error(f"could not read {path}: {exc}")
+        return
+    except json.JSONDecodeError as exc:
+        agent.ui.print_error(f"{path} is not valid JSON: {exc}")
+        return
+    if not isinstance(data, dict):
+        agent.ui.print_error(f"{path} is not a saved conversation")
+        return
+    try:
+        note = agent.load_payload(data)
+    except ValueError as exc:
+        agent.ui.print_error(f"{path}: {exc}")
+        return
+    agent.ui.ok(f"loaded {len(agent.messages)} messages from {path}{note}")
+
+
+def _end_progress_pull() -> None:
+    try:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def cmd_pull(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    name = arg.strip()
+    if not name:
+        ui.print_error("usage: /pull <model>    e.g. /pull qwen2.5:7b")
+        return
+    if agent.provider is None:
+        ui.print_error("not connected — use /connect ollama first")
+        return
+    if not agent.provider.supports_pull:
+        ui.print_error(
+            f"{agent.provider.label} does not support pulling models — "
+            "use /provider ollama or set the model with /model"
+        )
+        return
+
+    if not ui.live_enabled:
+        _pull_plain(agent, name)
+        return
+
+    ui.console.print(
+        Text.assemble(("↓ ", f"bold {VIOLET}"), ("pulling ", MUTED), (name, f"bold {ACCENT}"))
+    )
+    columns = (
+        SpinnerColumn(style=VIOLET),
+        TextColumn("{task.description}", markup=False),
+        BarColumn(
+            bar_width=None,
+            style=GUTTER,
+            complete_style=ACCENT,
+            finished_style=GREEN,
+            pulse_style=VIOLET,
+        ),
+        DownloadColumn(),
+        TransferSpeedColumn(),
+        TimeRemainingColumn(),
+    )
+    progress = Progress(*columns, console=ui.console, transient=True, expand=True)
+    layers: dict[str, tuple[int, int]] = {}
+    stream = agent.provider.pull(name)
+    try:
+        with progress:
+            task_id = progress.add_task("pulling manifest", total=None)
+            for chunk in stream:
+                status = str(chunk.get("status") or "")
+                digest = chunk.get("digest")
+                total = chunk.get("total")
+                completed = chunk.get("completed")
+                if (
+                    isinstance(digest, str)
+                    and isinstance(total, int)
+                    and isinstance(completed, int)
+                    and total > 0
+                ):
+                    layers[digest] = (min(completed, total), total)
+                    total_sum = sum(t for _, t in layers.values())
+                    done_sum = sum(c for c, _ in layers.values())
+                    noun = "layer" if len(layers) == 1 else "layers"
+                    progress.update(
+                        task_id,
+                        description=f"pulling {len(layers)} {noun}",
+                        total=total_sum,
+                        completed=done_sum,
+                    )
+                elif status and not layers:
+                    progress.update(task_id, description=status)
+            if layers:
+                total_sum = sum(t for _, t in layers.values())
+                noun = "layer" if len(layers) == 1 else "layers"
+                progress.update(
+                    task_id,
+                    description=f"pulled {len(layers)} {noun}",
+                    completed=total_sum,
+                    total=total_sum,
+                )
+            else:
+                progress.update(task_id, description="pulled")
+    except KeyboardInterrupt:
+        ui.warn("pull cancelled")
+        return
+    except ProviderError as exc:
+        ui.print_error(str(exc))
+        return
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                pass
+    try:
+        agent.refresh_models()
+    except ProviderError:
+        pass
+    if agent.model == name:
+        ui.ok(f"{name} is ready")
+    else:
+        ui.ok(f"{name} is ready — switch with /model {name}")
+
+
+def _pull_plain(agent: Agent, name: str) -> None:
+    ui = agent.ui
+    print(f"pulling {name} …")
+    last_status: str | None = None
+    progress_width = 0
+    progress_open = False
+    layers: dict[str, tuple[int, int]] = {}
+
+    def end_progress() -> None:
+        nonlocal progress_open, progress_width
+        if progress_open:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            progress_open = False
+            progress_width = 0
+
+    stream = agent.provider.pull(name)
+    try:
+        for chunk in stream:
+            status = str(chunk.get("status") or "")
+            digest = chunk.get("digest")
+            total = chunk.get("total")
+            completed = chunk.get("completed")
+            if (
+                isinstance(digest, str)
+                and isinstance(total, int)
+                and isinstance(completed, int)
+                and total > 0
+            ):
+                layers[digest] = (min(completed, total), total)
+                done = sum(c for c, _ in layers.values())
+                full = sum(t for _, t in layers.values())
+                pct = 100.0 * done / full if full else 100.0
+                line = f"  {status}  {pct:5.1f}%  {format_size(done)} / {format_size(full)}"
+                pad = max(progress_width - len(line), 0)
+                sys.stdout.write("\r" + line + " " * pad)
+                sys.stdout.flush()
+                progress_width = len(line)
+                progress_open = True
+            else:
+                end_progress()
+                if status and status != last_status:
+                    print("  " + status)
+                    last_status = status
+        end_progress()
+    except KeyboardInterrupt:
+        end_progress()
+        print("pull cancelled")
+        return
+    except ProviderError as exc:
+        end_progress()
+        ui.print_error(str(exc))
+        return
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                pass
+    try:
+        agent.refresh_models()
+    except ProviderError:
+        pass
+    if agent.model == name:
+        ui.ok(f"{name} is ready")
+    else:
+        ui.ok(f"{name} is ready — switch with /model {name}")
+
+
+# --------------------------------------------------------------------------- #
+# Command dispatch
+# --------------------------------------------------------------------------- #
+
+_ALIASES = {
+    "/login": "/connect",
+    "/reset": "/clear",
+    "/regenerate": "/retry",
+    "/set": "/options",
+    "/quit": "/exit",
+    "/bye": "/exit",
+}
+
+_COMMANDS: dict[str, Callable[[Agent, str], None]] = {
+    "/help": cmd_help,
+    "/connect": cmd_connect,
+    "/logout": cmd_logout,
+    "/models": cmd_models,
+    "/model": cmd_model,
+    "/provider": cmd_provider,
+    "/tools": cmd_tools,
+    "/jobs": cmd_jobs,
+    "/skills": cmd_skills,
+    "/mode": cmd_mode,
+    "/pull": cmd_pull,
+    "/system": cmd_system,
+    "/clear": cmd_clear,
+    "/undo": cmd_undo,
+    "/retry": cmd_retry,
+    "/options": cmd_options,
+    "/think": cmd_think,
+    "/stats": cmd_stats,
+    "/save": cmd_save,
+    "/load": cmd_load,
+}
+
+_COMPLETION_COMMANDS = sorted(set(_COMMANDS) | set(_ALIASES) | {"/exit"})
+
+# --------------------------------------------------------------------------- #
+# Inline prompt menu, completions, and status line
+# --------------------------------------------------------------------------- #
+
+_MENU_ITEMS: list[tuple[str, str]] = [
+    ("/help", "show all commands"),
+    ("/connect", "connect or switch provider (alias /login)"),
+    ("/login", "alias for /connect"),
+    ("/logout", "disconnect and drop the session key"),
+    ("/models", "list models from the connected provider"),
+    ("/model", "show or switch the active model"),
+    ("/provider", "show providers, or switch to one"),
+    ("/pull", "download an Ollama model"),
+    ("/clear", "clear the conversation"),
+    ("/undo", "remove the last user turn"),
+    ("/retry", "regenerate the last reply"),
+    ("/tools", "list workspace tools"),
+    ("/jobs", "list and control background jobs"),
+    ("/skills", "list or show available skills"),
+    ("/mode", "set the approval mode (ask/auto/read-only)"),
+    ("/system", "show or set extra instructions"),
+    ("/think", "request and display model thinking"),
+    ("/options", "show or set generation options"),
+    ("/stats", "show session and last-round stats"),
+    ("/save", "save the conversation to JSON"),
+    ("/load", "load a conversation from JSON"),
+    ("/exit", "quit the session (aliases /quit, /bye)"),
+]
+
+
+def command_menu_entries() -> list[MenuEntry]:
+    return [MenuEntry(label=cmd, description=desc, value=cmd) for cmd, desc in _MENU_ITEMS]
+
+
+def _model_description(agent: Agent, name: str) -> str:
+    for model in agent.models_cache or []:
+        if model.name == name:
+            bits: list[str] = []
+            if model.label:
+                bits.append(model.label)
+            if model.description:
+                bits.append(model.description)
+            meta = model.meta_line()
+            if meta:
+                bits.append(meta)
+            return " · ".join(bits)
+    return ""
+
+
+def _model_completion_entries(
+    agent: Agent, cmd_prefix: str, prefix: str
+) -> list[tuple[str, str]]:
+    """Model names and config aliases matching prefix, as completion lines."""
+    lowered = prefix.lower()
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for model in agent.models_cache or []:
+        values = [model.name]
+        if model.alias:
+            values.append(model.alias)
+        for value in values:
+            if value.lower().startswith(lowered) and value not in seen:
+                seen.add(value)
+                out.append((cmd_prefix + value, _model_description(agent, model.name)))
+    return out
+
+
+def _current_token(line: str) -> tuple[int, str]:
+    """Return (start_index, token) of the whitespace-delimited token at the end."""
+    if not line or line[-1].isspace():
+        return len(line), ""
+    index = max(line.rfind(" "), line.rfind("\t")) + 1
+    return index, line[index:]
+
+
+def _file_completion_candidates(
+    agent: Agent,
+    line: str,
+    token_start: int,
+    token: str,
+    mention: bool = False,
+) -> list[tuple[str, str]]:
+    raw = token[1:] if mention else token
+    if raw.startswith("~") or raw.startswith("/"):
+        return []
+    workspace = agent.tools.workspace
+    if "/" in raw:
+        dir_part, _, base = raw.rpartition("/")
+        search_rel = dir_part + "/"
+        if dir_part in ("", "."):
+            search_dir = workspace.root
+        else:
+            try:
+                search_dir = workspace.resolve(dir_part, must_exist=False)
+            except Exception:
+                return []
+    else:
+        search_rel = ""
+        base = raw
+        search_dir = workspace.root
+    try:
+        if not search_dir.is_dir():
+            return []
+        entries = list(os.scandir(search_dir))
+    except OSError:
+        return []
+    show_hidden = base.startswith(".")
+    matches: list[tuple[str, bool, int]] = []
+    for entry in entries:
+        name = entry.name
+        if name.startswith(".") and not show_hidden:
+            continue
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            is_dir = False
+        if is_dir and name in SKIP_DIRS and not show_hidden:
+            continue
+        size = 0
+        if not is_dir:
+            try:
+                size = entry.stat().st_size
+            except OSError:
+                size = 0
+        matches.append((name, is_dir, size))
+    if base:
+        chosen = [item for item in matches if item[0].startswith(base)]
+        if not chosen:
+            lowered = base.lower()
+            chosen = [item for item in matches if item[0].lower().startswith(lowered)]
+    else:
+        chosen = matches
+    chosen.sort(key=lambda item: (0 if item[1] else 1, item[0].lower(), item[0]))
+
+    prefix_text = line[:token_start]
+    results: list[tuple[str, str]] = []
+    for name, is_dir, size in chosen[:50]:
+        rel = search_rel + name
+        suffix = "/" if is_dir else ""
+        description = "dir" if is_dir else (format_size(size) or "file")
+        if mention:
+            value = prefix_text + "@" + rel + suffix
+        else:
+            value = prefix_text + rel + suffix
+        if not is_dir:
+            value += " "
+        results.append((value, description))
+    return results
+
+
+def completion_candidates(agent: Agent, line: str) -> list[tuple[str, str]]:
+    """Return (replacement_line, description) candidates for inline completion."""
+    if line.startswith("/"):
+        if " " not in line:
+            prefix = line.lower()
+            return [
+                (cmd + " ", "command")
+                for cmd in _COMPLETION_COMMANDS
+                if cmd.startswith(prefix)
+            ]
+        cmd, _, rest = line.partition(" ")
+        cmd = cmd.lower()
+    else:
+        token_start, token = _current_token(line)
+        if not token:
+            return []
+        if token.startswith("@"):
+            return _file_completion_candidates(
+                agent, line, token_start, token, mention=True
+            )
+        if "@" in token:
+            return []
+        return _file_completion_candidates(agent, line, token_start, token)
+    if cmd == "/model":
+        if " " in rest.strip():
+            return []
+        prefix = rest.strip()
+        return _model_completion_entries(agent, f"{cmd} ", prefix)
+    if cmd in ("/provider", "/connect", "/login"):
+        tokens = rest.split()
+        if len(tokens) == 0 or (len(tokens) == 1 and not rest.endswith(" ")):
+            prefix = tokens[0] if tokens else ""
+            return [
+                (f"{cmd} {name}", "provider")
+                for name in provider_names(agent.config)
+                if name.startswith(prefix)
+            ]
+        provider_tok = tokens[0].lower()
+        if len(tokens) == 1:
+            prefix = ""
+        elif len(tokens) == 2 and not rest.endswith(" "):
+            prefix = tokens[1]
+        else:
+            return []
+        if agent.provider is not None and agent.provider.name == provider_tok:
+            return _model_completion_entries(agent, f"{cmd} {tokens[0]} ", prefix)
+        return []
+    if cmd == "/mode":
+        if " " in rest.strip():
+            return []
+        prefix = rest.strip()
+        return [
+            (f"{cmd} {name}", "")
+            for name in ("ask", "auto", "read-only")
+            if name.startswith(prefix)
+        ]
+    if cmd == "/think":
+        if " " in rest.strip():
+            return []
+        prefix = rest.strip()
+        return [
+            (f"{cmd} {name}", "")
+            for name in ("auto", "on", "off")
+            if name.startswith(prefix)
+        ]
+    if cmd in ("/load", "/save"):
+        if " " in rest.strip():
+            return []
+        prefix = rest.strip()
+        try:
+            found = sorted(glob.glob(os.path.expanduser(prefix) + "*"))
+        except OSError:
+            found = []
+        return [(f"{cmd} {path}", "file") for path in found if os.path.isfile(path)]
+    if cmd == "/jobs":
+        tokens = rest.split()
+        if len(tokens) == 0 or (len(tokens) == 1 and not rest.endswith(" ")):
+            prefix = tokens[0] if tokens else ""
+            return [
+                (f"{cmd} {action}", "job action")
+                for action in ("output", "kill")
+                if action.startswith(prefix)
+            ]
+        if len(tokens) == 2 and not rest.endswith(" ") and tokens[0] in ("output", "kill"):
+            prefix = tokens[1].lstrip("#")
+            out: list[tuple[str, str]] = []
+            for job in agent.jobs.jobs():
+                if str(job.id).startswith(prefix):
+                    out.append((f"{cmd} {tokens[0]} #{job.id}", job.status()))
+            return out
+        return []
+    if cmd == "/skills":
+        if " " in rest.strip():
+            return []
+        prefix = rest.strip().lower()
+        agent.tools.skills.reload()
+        return [
+            (f"{cmd} {skill.name}", skill.description or "skill")
+            for skill in agent.tools.skills.skills
+            if skill.name.lower().startswith(prefix)
+        ]
+    return []
+
+
+def prompt_status_items(agent: Agent) -> list[tuple[str, str, str | None]]:
+    """Model/usage/context/tokens line shown under the prompt."""
+    model = agent.model or "(none)"
+    stats = agent.stats or {}
+    used = 0
+    if "prompt_tokens" in stats or "completion_tokens" in stats:
+        used = int(stats.get("prompt_tokens") or 0) + int(stats.get("completion_tokens") or 0)
+    ctx_total = agent.context_window()
+    if ctx_total:
+        pct = min(100.0, (100.0 * used / ctx_total) if used else 0.0)
+        usage = f"{pct:.0f}%"
+        context = short_count(ctx_total)
+        usage_color: str | None = GREEN if pct < 60 else (YELLOW if pct < 85 else RED)
+    else:
+        usage = "—"
+        context = "—"
+        usage_color = None
+    tokens = short_count(used) if used else "0"
+    items: list[tuple[str, str, str | None]] = [
+        ("model", model, None),
+        ("usage", usage, usage_color),
+        ("context", context, None),
+        ("tokens", tokens, None),
+    ]
+    try:
+        running = agent.jobs.running_count()
+    except Exception:
+        running = 0
+    if running:
+        items.append(("bg", str(running), YELLOW))
+    return items
+
+
+def handle_command(agent: Agent, text: str) -> bool:
+    parts = text.split(maxsplit=1)
+    name = parts[0].lower()
+    arg = parts[1] if len(parts) > 1 else ""
+    name = _ALIASES.get(name, name)
+    if name == "/exit":
+        return False
+    handler = _COMMANDS.get(name)
+    if handler is None:
+        agent.ui.print_error(f"unknown command {parts[0]!r} — type /help for the list")
+        return True
+    try:
+        handler(agent, arg)
+    except KeyboardInterrupt:
+        agent.ui.note("cancelled")
+    except ProviderError as exc:
+        agent.ui.print_error(str(exc))
+    except Exception as exc:
+        agent.ui.print_error(f"{type(exc).__name__}: {exc}")
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# Readline: history and Tab-completion
+# --------------------------------------------------------------------------- #
+
+def history_file_path() -> str | None:
+    base = os.environ.get("XDG_STATE_HOME") or ""
+    if not base:
+        home = os.path.expanduser("~")
+        if not home or home == "~":
+            return None
+        base = os.path.join(home, ".local", "state")
+    return os.path.join(base, "agent-run", "history")
+
+
+def make_completer(agent: Agent) -> Callable[[str, int], str | None]:
+    def complete(text: str, state: int) -> str | None:
+        matches = [value for value, _ in completion_candidates(agent, text)]
+        if state < len(matches):
+            return matches[state]
+        return None
+
+    return complete
+
+
+def load_history_lines() -> list[str]:
+    path = history_file_path()
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [line.rstrip("\n") for line in fh]
+    except OSError:
+        return []
+    return [line for line in lines if line.strip()][-5000:]
+
+
+def save_history_lines(lines: list[str]) -> None:
+    path = history_file_path()
+    if not path:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            for line in lines[-5000:]:
+                fh.write(line.replace("\n", " ") + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def setup_readline(agent: Agent) -> None:
+    if readline is None:
+        return
+    try:
+        readline.set_completer(make_completer(agent))
+        # No word delimiters: the completer receives the whole line so it can
+        # complete both command names and their arguments.
+        readline.set_completer_delims("")
+        readline.parse_and_bind("tab: complete")
+        readline.set_history_length(5000)
+        path = history_file_path()
+        if path and os.path.exists(path):
+            readline.read_history_file(path)
+    except (OSError, ValueError):
+        pass
+
+
+def save_history() -> None:
+    if readline is None:
+        return
+    path = history_file_path()
+    if not path:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        readline.write_history_file(path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except (OSError, ValueError):
+        pass
+
+
+# --------------------------------------------------------------------------- #
+# REPL
+# --------------------------------------------------------------------------- #
+
+def prompt_line(prompt: str) -> str | None:
+    try:
+        return input(prompt)
+    except EOFError:
+        return None
+
+
+def repl(agent: Agent, interactive: bool) -> bool:
+    """Read-and-execute loop. Returns True when ended by EOF, False on /exit."""
+    ui = agent.ui
+    last_interrupt = 0.0
+    use_editor = interactive and editor_available()
+    history: list[str] = []
+    menu_entries = command_menu_entries()
+
+    def completer(line: str) -> list[tuple[str, str]]:
+        return completion_candidates(agent, line)
+
+    def status_items() -> list[tuple[str, str, str | None]]:
+        return prompt_status_items(agent)
+
+    def notifier() -> list[Any]:
+        notes = agent.collect_job_notifications()
+        if notes:
+            # Output printed above the prompt shifts the clickable thinking block.
+            agent.last_reply_block = None
+        return notes
+
+    if use_editor:
+        history = load_history_lines()
+    elif interactive:
+        setup_readline(agent)
+
+    try:
+        while True:
+            buf: list[str] = []
+            eof = False
+            while True:
+                glyph = "❯" if not buf else "…"
+                try:
+                    if use_editor:
+                        line = edit_line(
+                            glyph,
+                            ui,
+                            menu_entries,
+                            completer=completer,
+                            history=history,
+                            status_items=status_items,
+                            thinking_region=agent.thinking_region,
+                            thinking_toggle=agent.toggle_thinking,
+                            notifier=notifier,
+                        )
+                    else:
+                        prompt_text = ui.styled_prompt(glyph) if interactive else ""
+                        line = prompt_line(prompt_text)
+                except KeyboardInterrupt:
+                    agent.last_reply_block = None
+                    now = time.monotonic()
+                    if not buf and now - last_interrupt < 1.5:
+                        ui.console.print()
+                        return False
+                    if not buf:
+                        last_interrupt = now
+                        ui.console.print(
+                            Text("(press Ctrl+C again or Ctrl+D to exit)", style=MUTED)
+                        )
+                    else:
+                        ui.console.print(Text("(input cancelled)", style=MUTED))
+                    buf = []
+                    break
+                # The prompt box stays on screen after this line, so a clickable
+                # thinking block above it is no longer directly adjacent.
+                agent.last_reply_block = None
+                if line is None:
+                    if not buf:
+                        eof = True
+                    break
+                if not buf:
+                    if not line.strip():
+                        break
+                    last_interrupt = 0.0
+                if continues_on_next_line(line):
+                    buf.append(line.rstrip()[:-1])
+                    continue
+                buf.append(line)
+                break
+            if eof:
+                return True
+            if not buf:
+                continue
+            text = "\n".join(buf).strip()
+            if not text:
+                continue
+            if text.startswith("//"):
+                text = text[1:]
+            elif text.startswith("/"):
+                if not handle_command(agent, text):
+                    return False
+                continue
+            agent.ask(text)
+    finally:
+        if use_editor:
+            save_history_lines(history)
+        elif interactive:
+            save_history()
