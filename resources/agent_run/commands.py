@@ -346,6 +346,11 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         ("Agent", "/think [auto|on|off]", "request and display model thinking"),
         ("Agent", "/options [k=v ...]", "show/set generation options (/options reset)"),
         ("Session", "/stats", "show session and last-round stats"),
+        (
+            "Session",
+            "/history [list|temp|saved|load|delete|save]",
+            "browse/load/delete saved chats · temp uses /tmp and vanishes on exit · shortcut: /tmp",
+        ),
         ("Session", "/save [path]", "save the conversation to JSON"),
         ("Session", "/load <path>", "load a conversation from JSON"),
     ]
@@ -364,7 +369,7 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         last_group = group
         table.add_row(group_cell, Text(command, style=f"bold {ACCENT}"), Text(description))
     hint = Text(
-        "Tab completes commands, models, providers, paths, and @files  ·  @path attaches workspace files to a message  ·  Ctrl+B backgrounds a running command  ·  \\ continues on the next line  ·  // sends a literal / message",
+        "Tab completes commands, models, providers, paths, and @files  ·  @path attaches workspace files to a message  ·  Ctrl+T expands thinking  ·  Ctrl+B backgrounds a running command  ·  \\ continues on the next line  ·  // sends a literal / message",
         style=MUTED,
     )
     if agent.provider is None:
@@ -1111,6 +1116,197 @@ def cmd_stats(agent: Agent, _arg: str) -> None:
     )
 
 
+def _format_history_time(value: str) -> str:
+    try:
+        dt = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return (value or "")[:16]
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def cmd_history(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    store = agent.get_history_store()
+    text = arg.strip()
+    lower = text.lower()
+    if not text or lower in ("list", "ls"):
+        records = store.list_sessions()
+        mode = (
+            f"temporary · {store.temp_root} (cleared on exit)"
+            if store.temporary
+            else f"saved · {store.root}"
+        )
+        header = Text()
+        header.append("history  ", style=f"bold {ACCENT}")
+        header.append(mode, style=YELLOW if store.temporary else MUTED)
+        ui.console.print(header)
+        if store.active_id:
+            current = Text.assemble(
+                ("current  ", MUTED),
+                (store.active_id, f"bold {ACCENT}"),
+                (f"  ·  {_format_history_time(store.created_at or '')}", MUTED),
+            )
+            ui.console.print(current)
+        if not records:
+            ui.note(
+                "no saved conversations yet — send a message to start one, "
+                "or use /history temp (or /tmp) for an ephemeral chat"
+            )
+            ui.console.print(
+                Text(
+                    "/history temp · /history saved · /history load <id|#> · "
+                    "/history delete <id|#> · /history save [title]",
+                    style=MUTED,
+                )
+            )
+            return
+        table = Table(
+            box=box.SIMPLE_HEAD,
+            show_edge=False,
+            expand=True,
+            padding=(0, 1),
+            header_style=f"bold {MUTED}",
+        )
+        table.add_column("", width=1)
+        table.add_column("#", justify="right", style=MUTED, no_wrap=True)
+        table.add_column("id", no_wrap=True)
+        table.add_column("updated", no_wrap=True)
+        table.add_column("msgs", justify="right", no_wrap=True)
+        table.add_column("title", ratio=1, no_wrap=True, overflow="ellipsis")
+        table.add_column("model", no_wrap=True, overflow="ellipsis", max_width=18)
+        shown = records[:20]
+        for index, record in enumerate(shown, start=1):
+            marker = "●" if record.id == store.active_id else (
+                "◇" if record.temporary else " "
+            )
+            id_text = record.id + (" [tmp]" if record.temporary else "")
+            table.add_row(
+                Text(marker, style=f"bold {ACCENT if record.id == store.active_id else MUTED}"),
+                str(index),
+                Text(id_text, style=f"bold {ACCENT}" if record.id == store.active_id else ""),
+                Text(_format_history_time(record.updated_at), style=MUTED),
+                str(record.message_count),
+                Text(record.title or "Untitled"),
+                Text(record.model or "—", style=MUTED),
+            )
+        lines: list[Any] = [table]
+        if len(records) > len(shown):
+            lines.append(Text(f"… {len(records) - len(shown)} more session(s)", style=MUTED))
+        lines.append(Text(""))
+        lines.append(
+            Text(
+                "/history load <id|#>  ·  /history temp  ·  /history saved  ·  "
+                "/history delete <id|#>  ·  /history save [title]",
+                style=MUTED,
+            )
+        )
+        ui.console.print(
+            Panel(
+                Group(*lines),
+                box=box.ROUNDED,
+                border_style=GUTTER,
+                title=f"[bold {ACCENT}]history[/]",
+                title_align="left",
+                padding=(0, 1),
+            )
+        )
+        return
+
+    parts = text.split(maxsplit=1)
+    action = parts[0].lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if action in ("temp", "temporary", "tmp", "/tmp") or (
+        action == "mode" and rest.lower() in ("temp", "temporary", "tmp", "/tmp")
+    ):
+        store.set_temporary(True)
+        ui.ok("temporary session enabled — messages stay in /tmp and are removed on exit")
+        ui.note(f"temporary history: {store.temp_root}")
+        ui.note("use /history saved to store future sessions under ~/.customharness/history")
+        return
+
+    if action in ("saved", "save-to-disk", "persist", "persistent", "permanent", "on") or (
+        action == "mode" and rest.lower() in ("saved", "persist", "persistent", "permanent", "on")
+    ):
+        was_temporary = store.temporary
+        store.set_temporary(False)
+        if agent.messages:
+            agent.autosave_history()
+        if was_temporary and store.active_path is not None:
+            ui.ok(f"saved session {store.active_id} to {store.active_path}")
+        else:
+            ui.ok(f"sessions are saved under {store.root}")
+        return
+
+    if action == "save":
+        if not agent.messages:
+            ui.note("nothing to save yet — send a message first")
+            return
+        try:
+            path = store.save_snapshot(agent, title=rest or None)
+        except OSError as exc:
+            ui.print_error(f"could not save session: {exc}")
+            return
+        if path is None:
+            ui.note("nothing to save yet — send a message first")
+            return
+        ui.ok(f"saved session {store.active_id} to {path}")
+        return
+
+    if action in ("load", "open"):
+        if not rest:
+            ui.print_error("usage: /history load <id|number>")
+            return
+        try:
+            record, note = store.load_into(agent, rest)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            ui.print_error(str(exc))
+            return
+        agent.last_reply_block = None
+        ui.ok(
+            f"loaded {record.id} — {len(agent.messages)} messages"
+            f" from {record.path}{note}"
+        )
+        return
+
+    if action in ("delete", "rm", "remove"):
+        if not rest:
+            ui.print_error("usage: /history delete <id|number>")
+            return
+        try:
+            record = store.delete(rest)
+        except (ValueError, OSError) as exc:
+            ui.print_error(str(exc))
+            return
+        ui.ok(f"deleted {record.id} — {record.title}")
+        return
+
+    if action == "new":
+        agent.clear()
+        agent.last_reply_block = None
+        ui.ok("started a new session")
+        return
+
+    if action in ("current", "status"):
+        ui.console.print(
+            Text.assemble(
+                ("session  ", MUTED),
+                (store.active_id or "(new)", f"bold {ACCENT}"),
+            )
+        )
+        ui.console.print(Text.assemble(("mode     ", MUTED), ("temporary" if store.temporary else "saved", YELLOW if store.temporary else "")))
+        ui.console.print(Text.assemble(("folder   ", MUTED), str(store.active_root)))
+        return
+
+    ui.print_error(
+        "usage: /history [list|temp|saved|load <id|#>|delete <id|#>|save [title]|new|current]"
+    )
+
+
+def cmd_tmp(agent: Agent, _arg: str) -> None:
+    cmd_history(agent, "temp")
+
+
 def cmd_save(agent: Agent, arg: str) -> None:
     path = arg.strip() or f"agent-run-{datetime.now():%Y%m%d-%H%M%S}.json"
     payload = agent.save_payload()
@@ -1146,6 +1342,9 @@ def cmd_load(agent: Agent, arg: str) -> None:
     except ValueError as exc:
         agent.ui.print_error(f"{path}: {exc}")
         return
+    if agent.history_store is not None:
+        agent.history_store.start_new()
+    agent.last_reply_block = None
     agent.ui.ok(f"loaded {len(agent.messages)} messages from {path}{note}")
 
 
@@ -1359,6 +1558,8 @@ _COMMANDS: dict[str, Callable[[Agent, str], None]] = {
     "/options": cmd_options,
     "/think": cmd_think,
     "/stats": cmd_stats,
+    "/history": cmd_history,
+    "/tmp": cmd_tmp,
     "/save": cmd_save,
     "/load": cmd_load,
 }
@@ -1389,6 +1590,8 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/think", "request and display model thinking"),
     ("/options", "show or set generation options"),
     ("/stats", "show session and last-round stats"),
+    ("/history", "browse saved chats, or /history temp for an ephemeral chat"),
+    ("/tmp", "start a temporary chat session (not saved)"),
     ("/save", "save the conversation to JSON"),
     ("/load", "load a conversation from JSON"),
     ("/exit", "quit the session (aliases /quit, /bye)"),
@@ -1616,6 +1819,36 @@ def completion_candidates(agent: Agent, line: str) -> list[tuple[str, str]]:
             for skill in agent.tools.skills.skills
             if skill.name.lower().startswith(prefix)
         ]
+    if cmd == "/history":
+        tokens = rest.split()
+        actions = (
+            "list",
+            "temp",
+            "saved",
+            "load",
+            "save",
+            "delete",
+            "new",
+            "current",
+        )
+        if len(tokens) == 0 or (len(tokens) == 1 and not rest.endswith(" ")):
+            prefix = tokens[0].lower() if tokens else ""
+            return [
+                (f"{cmd} {action}", "history")
+                for action in actions
+                if action.startswith(prefix)
+            ]
+        if tokens[0].lower() in ("load", "open", "delete", "rm", "remove") and len(tokens) <= 2:
+            prefix = tokens[1] if len(tokens) == 2 and not rest.endswith(" ") else ""
+            store = agent.history_store
+            if store is None:
+                return []
+            return [
+                (f"{cmd} {tokens[0]} {record.id}", record.title)
+                for record in store.list_sessions()
+                if record.id.startswith(prefix)
+            ]
+        return []
     return []
 
 
@@ -1649,6 +1882,9 @@ def prompt_status_items(agent: Agent) -> list[tuple[str, str, str | None]]:
         running = 0
     if running:
         items.append(("bg", str(running), YELLOW))
+    store = agent.history_store
+    if store is not None and store.temporary:
+        items.append(("history", "tmp", YELLOW))
     return items
 
 
@@ -1793,6 +2029,9 @@ def repl(agent: Agent, interactive: bool) -> bool:
             agent.last_reply_block = None
         return notes
 
+    if agent.history_store is None:
+        agent.history_store = agent.get_history_store()
+
     if use_editor:
         history = load_history_lines()
     elif interactive:
@@ -1863,6 +2102,8 @@ def repl(agent: Agent, interactive: bool) -> bool:
             elif text.startswith("/"):
                 if not handle_command(agent, text):
                     return False
+                if not text.lower().startswith(("/history", "/tmp")):
+                    agent.autosave_history()
                 continue
             agent.ask(text)
     finally:
@@ -1870,3 +2111,5 @@ def repl(agent: Agent, interactive: bool) -> bool:
             save_history_lines(history)
         elif interactive:
             save_history()
+        if agent.history_store is not None:
+            agent.history_store.cleanup_temp()

@@ -104,8 +104,27 @@ Inside the agent:
 /models                       list models from the connected provider
 /mode [ask|auto|read-only]    approval mode for edits and commands
 /think [auto|on|off]          request and display model reasoning
+/history                      browse saved conversations; /history temp (or /tmp) for an ephemeral chat
 /help                         all commands; /exit or Ctrl+D quits
 ```
+
+While the model thinks, the header shows an animated spinner and elapsed time; `Ctrl+T` expands or collapses the last thinking block, keeping the answer in its own section below. Mouse-wheel scrolling works normally when no inline menu is open, including after resizing the terminal.
+
+## Sessions and history
+
+Conversations are saved automatically after each turn to `~/.customharness/history/` (readable JSON snapshots). Use `/history` to manage them:
+
+| Command | What it does |
+| --- | --- |
+| `/history` or `/history list` | Show storage mode, the current session, and saved conversations |
+| `/history load <id or #>` | Resume a saved conversation from the list (prefixes work) |
+| `/history delete <id or #>` | Delete a saved conversation |
+| `/history save [title]` | Save the current conversation immediately, with an optional title |
+| `/history new` | Start a fresh session |
+| `/history temp` or `/tmp` | Switch to a temporary session stored under `/tmp/customharness/history/` and removed on exit |
+| `/history saved` | Return to persistent history, migrating the current temporary session |
+
+The status line shows `history tmp` while temporary mode is active, and the banner shows the active history location. You can override the storage folder with `CUSTOMHARNESS_HISTORY_DIR` (or the base folder with `CUSTOMHARNESS_HOME`). The `/save` and `/load` commands still work for explicit JSON files.
 
 ## Providers
 
@@ -188,14 +207,15 @@ CustomHarness is built to be reshaped. Every meaningful part of the agent is pla
 - **Providers and models** — edit `~/.run/config` to set endpoints, keys, custom `[providers.<name>]` APIs, model aliases, context lengths, and capabilities. Use any OpenAI-compatible or Anthropic-compatible endpoint.
 - **Skills** — drop a `SKILL.md` in `skills/`, `.run/skills/`, `~/.run/skills/`, or `~/.config/agent-run/skills/`. The agent discovers it and loads it with the `skill` tool when a task matches.
 - **Instructions** — add standing instructions with `/system <text>` or `agent-run -s "..."`; switch approval behaviour with `/mode ask|auto|read-only`.
-- **Generation and UI** — tune `/options`, `/think`, and `/mode`; tweak the palette, block-letter font, commands, or tools directly in the Python source (`agent_run/ui.py`, `agent_run/brand.py`).
+- **Generation and UI** — tune `/options`, `/think`, and `/mode`; tweak the palette, block-letter font, commands, or tools directly in the Python source (`resources/agent_run/ui.py`, `resources/agent_run/brand.py`).
 - **Use AI to customise it** — because CustomHarness is a coding agent, you can point it at its own files (`agent-run --cwd ~`) and ask it to write a skill, rewrite your instructions, add a provider, or change the UI. You get the change without editing code by hand. The installer also drops the bundled `customize-harness` skill into `~/.config/agent-run/skills/`, so you can just ask: *“use the customize-harness skill to add a provider for my local vLLM server.”*
 
 ## Configuration
 
 - Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
 - Brand: `~/.config/agent-run/brand.json` holds the installed command name, startup banner header, and the shell rc file that carries the managed alias block. Change it with `<command> --customize` or edit the JSON directly.
-- History: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
+- Input history: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
+- Conversation history: `~/.customharness/history/` auto-saves interactive chats; temporary sessions live in `/tmp/customharness/history/` and are deleted on exit. Override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`.
 - Skills: `skills/<name>/SKILL.md`, `.run/skills/<name>/SKILL.md`, `.opencode/skills/` in the workspace, or `~/.run/skills/<name>/SKILL.md`.
 
 Global environment overrides:
@@ -203,6 +223,8 @@ Global environment overrides:
 - `AGENT_RUN_PROVIDER` — provider to connect at startup
 - `AGENT_RUN_MODEL` — model used for the startup connection
 - `RUN_CONFIG` — config file path
+- `CUSTOMHARNESS_HISTORY_DIR` — conversation history directory (default `~/.customharness/history`)
+- `CUSTOMHARNESS_HOME` — base directory for CustomHarness data (default `~/.customharness`)
 - `NO_COLOR` — disable colored output
 
 ## Uninstall
@@ -234,7 +256,8 @@ resources/
   agent_run/
     cli.py               command-line interface
     brand.py             command name, banner header, launcher/rc management, --customize
-    agent.py             coding-agent loop, tools, approvals, history
+    agent.py             coding-agent loop, tools, approvals, autosave hooks
+    history.py           conversation snapshots, /history list/load/delete, /tmp sessions
     providers.py         Ollama, Anthropic, and OpenAI-compatible providers
     tools.py             file, search, shell, job, web, ask, subagent, skill tools
     jobs.py              background shell commands and subagent jobs

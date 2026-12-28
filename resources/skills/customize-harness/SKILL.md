@@ -13,7 +13,8 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 - Brand: `~/.config/agent-run/brand.json` holds the chosen `name` (the launcher command in `~/.local/bin/<name>`), `banner` (the block-letter header printed at startup), and `rc` (shell rc file with the managed alias block). Users change these with `<command> --customize` (`-c`), or edit the JSON directly. Implementation: `agent_run/brand.py`; block font and header printing: `agent_run/ui.py`.
 - Config: `~/.run/config` (TOML; override with `RUN_CONFIG`). Created on first run or with `agent-run --init-config`.
 - User skills: `~/.config/agent-run/skills/<name>/SKILL.md` or `~/.run/skills/<name>/SKILL.md`. Also `skills/`, `.run/skills/`, and `.opencode/skills/` inside any workspace.
-- History: `~/.local/state/agent-run/history`.
+- Input history: `~/.local/state/agent-run/history`.
+- Conversation history: `~/.customharness/history/` (override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`). Auto-saved after each turn; `/history` lists/loads/deletes sessions, and `/history temp` or `/tmp` switches to an ephemeral session under `/tmp/customharness/history/` that is removed on exit. Implementation: `agent_run/history.py`, with autosave hooks in `agent.py` and command handlers in `commands.py`.
 
 ## Common requests → where to edit
 
@@ -23,7 +24,8 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 - **Change approval behaviour**: `/mode ask|auto|read-only` in the session (maps to `--yolo` / `--read-only` at startup). Mode handling lives in `agent_run/agent.py`.
 - **Change the command name or banner header**: use `<command> --customize` (`-c`) — interactive, or `--name NAME --banner TEXT` non-interactively. That renames the launcher, updates the managed rc block, and saves `~/.config/agent-run/brand.json`. For behaviour changes (limits, validation, auto-derived banner), edit `agent_run/brand.py`.
 - **Change the UI**: palette constants (`ACCENT`, `VIOLET`, `CYAN`, `GREEN`, `YELLOW`, `RED`, `MUTED`, `TEXT`), the block-letter font `LOGO_LETTERS`, and `logo_lines()` are in `agent_run/ui.py`. Tool status lines, headers, and streaming previews are in the same file.
-- **Add or change a command**: commands are defined in `agent_run/commands.py`; argument completion lives beside them.
+- **Add or change a command**: commands are defined in `agent_run/commands.py`; argument completion lives beside them (see `cmd_history` for `/history` and `/tmp`).
+- **Change the streaming UI**: thinking/output live previews, spinner frames, and headers live in `agent_run/ui.py` (`StreamPreview`, `WaitingIndicator`, `thinking_header`, `output_header`); final reply layout and thinking measurement are in `agent_run/agent.py` (`build_reply_renderable`, `_measure_reply`).
 - **Add or change a tool**: tool schemas and handlers are in `agent_run/tools.py` (filesystem, search, shell, jobs, web, ask, subagent, skill). `agent_run/jobs.py` handles background shells and subagents.
 
 ## Working safely

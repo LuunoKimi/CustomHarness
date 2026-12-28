@@ -241,10 +241,39 @@ def tail_text(text: str, limit: int = 1800) -> str:
     return tail.rstrip("\n")
 
 
-def thinking_header() -> Text:
+THINKING_DONE_PREFIX = "✓ thinking"
+
+
+def thinking_header(
+    active: bool = False,
+    started: float | None = None,
+    label: str = "thinking",
+) -> Text:
+    """Header for a thinking block.
+
+    While a model is streaming its reasoning this renders an animated spinner
+    and elapsed time; after completion it becomes a quiet check mark so the
+    finished transcript stays readable.
+    """
     line = Text()
-    line.append("✻ ", style=f"bold {VIOLET}")
-    line.append("thinking", style=f"italic {VIOLET}")
+    if active:
+        base = started if started is not None else time.monotonic()
+        elapsed = max(time.monotonic() - base, 0.0)
+        frame = SPINNER_FRAMES[int(elapsed * 10) % len(SPINNER_FRAMES)]
+        line.append(frame, style=f"bold {VIOLET}")
+        line.append(f" {label}…", style=f"italic {VIOLET}")
+        line.append(f"  {elapsed:.1f}s", style=MUTED)
+    else:
+        line.append("✓ ", style=f"bold {VIOLET}")
+        line.append("thinking", style=f"italic {VIOLET}")
+    return line
+
+
+def output_header(label: str = "response") -> Text:
+    """Header separating the model's answer from its thinking block."""
+    line = Text()
+    line.append("◆ ", style=f"bold {VIOLET}")
+    line.append(label, style=f"bold {ACCENT}")
     return line
 
 
@@ -451,40 +480,81 @@ class StreamPreview:
         self.label = label
         self.thinking_tail = ""
         self.content_tail = ""
+        self.thinking_started: float | None = None
+        self.content_started: float | None = None
 
     def feed_thinking(self, text: str) -> None:
-        self.thinking_tail = (self.thinking_tail + text)[-1800:]
+        if self.thinking_started is None:
+            self.thinking_started = time.monotonic()
+        self.thinking_tail = (self.thinking_tail + text)[-2400:]
 
     def feed_content(self, text: str) -> None:
-        self.content_tail = (self.content_tail + text)[-1800:]
+        if self.content_started is None:
+            self.content_started = time.monotonic()
+        self.content_tail = (self.content_tail + text)[-2400:]
 
     def render(self) -> RenderableType:
-        height = self.console.height or 24
-        max_lines = max(2, min(6, (height - 10) // 2))
+        height = max(10, self.console.height or 24)
+        # Keep the live area strictly inside the terminal so thinking and
+        # streaming output can never paint over each other or the transcript.
+        max_total = max(6, height - 2)
         parts: list[RenderableType] = [Text(""), self.header]
-        shown = False
-        if self.show_thinking and self.thinking_tail.strip():
-            parts.append(thinking_header())
+        thinking_text = self.thinking_tail.strip() if self.show_thinking else ""
+        content_text = self.content_tail.strip()
+
+        if thinking_text and content_text:
+            # Thinking is finished once answer content arrives: collapse it to
+            # a compact recap, then draw the answer in its own block below.
+            think_lines = 2 if max_total >= 12 else 1
+            content_budget = max(2, min(12, max_total - 5 - think_lines))
+            parts.append(thinking_header(active=False))
             parts.append(
                 Gutter(
-                    Text(tail_text(self.thinking_tail), style=f"italic {MUTED}"),
+                    Text(tail_text(thinking_text), style=f"italic {MUTED}"),
                     bar="┊",
                     style=THINK_GUTTER,
-                    max_lines=min(max_lines, 5),
+                    max_lines=think_lines,
                 )
             )
-            shown = True
-        if self.content_tail.strip():
+            parts.append(Text(""))
+            parts.append(output_header())
             parts.append(
                 Gutter(
-                    Text(tail_text(self.content_tail)),
+                    Text(tail_text(content_text)),
                     bar="│",
                     style=GUTTER,
-                    max_lines=max_lines,
+                    max_lines=content_budget,
                 )
             )
-            shown = True
-        if not shown:
+        elif content_text:
+            content_budget = max(2, min(12, max_total - 3))
+            parts.append(output_header())
+            parts.append(
+                Gutter(
+                    Text(tail_text(content_text)),
+                    bar="│",
+                    style=GUTTER,
+                    max_lines=content_budget,
+                )
+            )
+        elif thinking_text:
+            think_lines = max(2, min(8, max_total - 3))
+            parts.append(
+                thinking_header(
+                    active=True,
+                    started=self.thinking_started or self.started,
+                    label=self.label,
+                )
+            )
+            parts.append(
+                Gutter(
+                    Text(tail_text(thinking_text), style=f"italic {MUTED}"),
+                    bar="┊",
+                    style=THINK_GUTTER,
+                    max_lines=think_lines,
+                )
+            )
+        else:
             parts.append(
                 Gutter(
                     WaitingIndicator(self.label, self.started),

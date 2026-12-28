@@ -20,6 +20,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .config import Config
+from .history import SessionHistory
 from .jobs import JobManager
 from .lineedit import BackgroundKeyWatcher
 from .mentions import expand_mentions
@@ -34,6 +35,7 @@ from .ui import (
     RED,
     TEXT,
     THINK_GUTTER,
+    THINKING_DONE_PREFIX,
     VIOLET,
     YELLOW,
     Gutter,
@@ -42,6 +44,7 @@ from .ui import (
     WaitingIndicator,
     assistant_header,
     collapse_lines,
+    output_header,
     short_count,
     think_short,
     thinking_header,
@@ -52,23 +55,30 @@ from .ui import (
 
 THINKING_COLLAPSED_LINES = 5
 
-BASE_SYSTEM_PROMPT = """You are agent-run, an expert coding agent working inside the user's workspace.
-You can inspect files, edit code, and run commands using the provided tools.
+BASE_SYSTEM_PROMPT = """You are CustomHarness, a senior-level coding agent working inside the user's workspace.
+You turn ideas into working, verified changes — not plans or guesses.
 Workspace root: {workspace}
 Today's date: {date}
 
-How to work:
-- Use the tools instead of guessing: explore the workspace, read files before editing them, and rely only on actual tool results.
-- Prefer edit_file for targeted changes to existing files, and write_file for new files or full rewrites.
-- After changing code, run the relevant tests or commands when that helps verify the change.
-- If a tool returns an error, read it, adjust your approach, and try again. Do not fabricate results.
-- Use run_command with background=true for long-running processes (servers, watches, builds); read them with job_output and stop them with kill_job. Never leave a background job running when it is no longer needed.
-- Use web_search and web_fetch for information outside the workspace; cite URLs you relied on.
-- Use ask_user only when a decision genuinely needs the user's input; avoid asking about things you can discover from the workspace.
-- Use subagent to delegate self-contained research or multi-step work that would otherwise flood your context; agent='explore' is read-only, agent='general' can use all your tools. Continue a subagent with its session_id.
+Operating principles:
+- Investigate first. Explore the workspace, read files before editing, and trust actual tool output over assumptions.
+- Act with ownership. Make the smallest clean change that solves the real problem; keep edits consistent with the existing code and style.
+- Verify your work. Run the relevant tests, build, or command after changes, and report exactly what passed or failed.
+- Recover intelligently. Read errors carefully, adjust, and try again. Never fabricate results, file contents, or command output.
+- Prefer edit_file for targeted changes and write_file for new files or full rewrites.
+- Use run_command with background=true for long-running processes (servers, watches, builds); inspect them with job_output and stop them with kill_job when no longer needed.
+- Use web_search and web_fetch for information outside the workspace; cite the URLs you relied on.
+- Use ask_user only when a decision genuinely needs the user's input; discover what you can from the workspace first.
+- Use subagent to delegate self-contained research or multi-step work that would otherwise flood your context; agent='explore' is read-only, agent='general' can use all tools. Continue with its session_id.
 - Check the Available skills section below; when a task matches a skill, load it with the skill tool before acting.
-- Users can attach workspace files to a message with @path (or pick them from the @ menu); attached file contents appear in the message inside <attached_files> tags.
-- Keep your final answers concise and state exactly what you found or changed.
+- Users attach workspace files to a message with @path (or pick them from the @ menu); attached file contents appear in the message inside <attached_files> tags.
+
+Communication:
+- Lead with the outcome, then the essential detail. Be direct, confident, and useful.
+- Give answers room to breathe: short headings, bullet lists, numbered steps, and blank lines between sections make complex information easy to scan. Avoid dense walls of text.
+- Use fenced code blocks with a language tag, file paths in `backticks`, and show only the relevant lines.
+- For substantial work, close with what changed, where it lives, how it was verified, and any sensible next step.
+- Keep simple answers short; keep complex answers structured and readable. Never pad with filler.
 """
 
 
@@ -157,6 +167,8 @@ class Agent:
         self.provider_configs: dict[str, dict[str, Any]] = {}
         self.last_step_count: int = 0
         self.last_reply_block: dict[str, Any] | None = None
+        self.history_store: SessionHistory | None = None
+        self._history_warned = False
         self._refresh_model_info()
 
     # -- connection state -------------------------------------------------- #
@@ -392,7 +404,22 @@ class Agent:
             tips.append(key, style=f"bold {ACCENT}")
             tips.append(" " + description, style=MUTED)
 
-        body = Group(head, Text(""), meta, Text(""), tips)
+        history_line: Text | None = None
+        if self.history_store is not None:
+            store = self.history_store
+            if store.temporary:
+                history_value = f"temporary · {store.temp_root} (removed on exit)"
+                history_color = YELLOW
+            else:
+                history_value = f"auto-saved · {store.root}"
+                history_color = MUTED
+            history_line = Text.assemble(
+                ("history  ", MUTED), (history_value, history_color)
+            )
+        if history_line is not None:
+            body = Group(head, Text(""), meta, Text(""), history_line, Text(""), tips)
+        else:
+            body = Group(head, Text(""), meta, Text(""), tips)
         return Panel(body, box=box.ROUNDED, border_style=GUTTER, padding=(1, 2))
 
     def build_reply_renderable(
@@ -406,7 +433,7 @@ class Agent:
     ) -> RenderableType:
         parts: list[RenderableType] = [Text(""), self.assistant_header()]
         if show_thinking and thinking:
-            parts.append(thinking_header())
+            parts.append(thinking_header(active=False))
             body = Text()
             if expanded:
                 body.append(thinking, style=f"italic {MUTED}")
@@ -425,11 +452,14 @@ class Agent:
                         body.append("\n")
                     noun = "line" if hidden == 1 else "lines"
                     body.append(
-                        f"… {hidden} more {noun} · click to expand",
+                        f"… {hidden} more {noun} · Ctrl+T to expand",
                         style=f"italic {YELLOW}",
                     )
             parts.append(Gutter(body, bar="┊", style=THINK_GUTTER))
         if content:
+            if show_thinking and thinking:
+                parts.append(Text(""))
+            parts.append(output_header())
             parts.append(
                 Gutter(
                     Markdown(content, code_theme=CODE_THEME),
@@ -473,7 +503,7 @@ class Agent:
         end: int | None = None
         for index, text in enumerate(plains):
             if start is None:
-                if text.startswith("✻"):
+                if text.startswith(THINKING_DONE_PREFIX):
                     start = index
                 continue
             if text.startswith("┊"):
@@ -508,6 +538,7 @@ class Agent:
         block["total_lines"] = total
         block["thinking_start"] = start
         block["thinking_end"] = end
+        block["measured_width"] = self.ui.console.width
         self.last_reply_block = block
         self.ui.console.print(renderable)
 
@@ -520,12 +551,24 @@ class Agent:
         block = self.last_reply_block
         if not block:
             return None
-        start = block.get("thinking_start")
-        if start is None:
+        if block.get("thinking_start") is None:
             return None
+        # Terminal resizes re-wrap the reply; re-measure so clearing rows and
+        # click/keyboard toggling stay aligned with what is really on screen.
+        width = self.ui.console.width
+        if block.get("measured_width") != width:
+            renderable = self._reply_renderable(block)
+            total, start, end = self._measure_reply(renderable)
+            if start is None:
+                return None
+            block["total_lines"] = total
+            block["thinking_start"] = start
+            block["thinking_end"] = end
+            block["measured_width"] = width
         total = int(block.get("total_lines") or 0)
         if total <= 0:
             return None
+        start = block.get("thinking_start")
         end = block.get("thinking_end")
         return total, int(start), int(end if end is not None else start)
 
@@ -545,6 +588,7 @@ class Agent:
         block["total_lines"] = total
         block["thinking_start"] = start
         block["thinking_end"] = end
+        block["measured_width"] = self.ui.console.width
         self.ui.console.print(renderable)
         return True
 
@@ -553,6 +597,8 @@ class Agent:
     def run(self) -> None:
         from .commands import repl
 
+        if self.history_store is None and not self.silent:
+            self.history_store = SessionHistory()
         interactive = sys.stdin.isatty()
         if self.ui.console.is_terminal:
             if not self.no_clear:
@@ -585,6 +631,27 @@ class Agent:
                 self.ui.warn(f"attachment {problem}")
         self.messages.append({"role": "user", "content": augmented})
         self.run_loop()
+        self.autosave_history()
+
+    # -- session history --------------------------------------------------- #
+
+    def get_history_store(self) -> SessionHistory:
+        if self.history_store is None:
+            self.history_store = SessionHistory()
+        return self.history_store
+
+    def autosave_history(self) -> Path | None:
+        store = self.history_store
+        if store is None or not self.messages:
+            return None
+        try:
+            self._history_warned = False
+            return store.save(self)
+        except OSError as exc:
+            if not self._history_warned and not self.silent:
+                self.ui.warn(f"could not save session history: {exc}")
+                self._history_warned = True
+            return None
 
     def collect_job_notifications(self) -> list[Text]:
         """Report newly finished background jobs and queue them as notes.
@@ -1322,12 +1389,15 @@ class Agent:
         if not self.messages or self.messages[-1].get("role") != "user":
             return False
         self.run_loop()
+        self.autosave_history()
         return True
 
     def clear(self) -> None:
         self.messages = []
         self.stats = {}
         self.last_step_count = 0
+        if self.history_store is not None:
+            self.history_store.start_new()
 
     # -- save / load ------------------------------------------------------- #
 

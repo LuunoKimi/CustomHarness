@@ -43,12 +43,14 @@ def build_parser() -> argparse.ArgumentParser:
             "inside the agent:\n"
             "  /connect <provider> [model]   connect or switch provider (alias: /login)\n"
             "  /logout                       disconnect; /model and /provider switch while connected\n"
+            "  /history                      browse saved chats (/history temp or /tmp for an ephemeral chat)\n"
             "  /help                         all commands; /exit or Ctrl+D quits\n"
             "\n"
             "config:\n"
             "  ~/.run/config   TOML created on first run: built-in provider endpoints and keys,\n"
             "                   custom [providers.<name>] APIs, startup provider/model, [[models]]\n"
             f"  ~/.config/agent-run/brand.json   command name and banner header (--customize)\n"
+            "  ~/.customharness/history/        auto-saved conversation history (temporary: /tmp/customharness/history)\n"
             "  RUN_CONFIG      override the config file path\n"
             "\n"
             "environment:\n"
@@ -59,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, ANTHROPIC_MODEL\n"
             "  OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_MODEL\n"
             "  GEMINI_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY, ...\n"
+            "  CUSTOMHARNESS_HISTORY_DIR  override ~/.customharness/history\n"
             "  NO_COLOR              disable colored output"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,

@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import select
+import signal
 import sys
 import threading
 import time
@@ -91,6 +92,7 @@ _CONTROL_KEYS: dict[int, str] = {
     0x0C: "ctrl-l",
     0x10: "up",
     0x0E: "down",
+    0x14: "ctrl-t",
 }
 
 _CSI_KEYS: dict[str, str] = {
@@ -553,6 +555,7 @@ class _Editor:
         self.thinking_toggle = thinking_toggle
         self.notifier = notifier
         self._thinking_hit: tuple[int, int] | None = None
+        self._resized = False
 
         self.chars: list[str] = []
         self.cursor = 0
@@ -772,11 +775,6 @@ class _Editor:
                     if 0 <= index < len(self.menu_entries):
                         self.menu_index = index
                         return self._apply_menu_entry()
-                return None
-        if key.button == 0 and self._thinking_hit is not None:
-            lo, hi = self._thinking_hit
-            if lo <= key.y <= hi:
-                self._toggle_thinking()
         return None
 
     # -- history ----------------------------------------------------------- #
@@ -879,6 +877,9 @@ class _Editor:
         if kind == "ctrl-l":
             self.term.write("\x1b[2J\x1b[H")
             self.top_row = 1
+            return None
+        if kind == "ctrl-t":
+            self._toggle_thinking()
             return None
         if kind == "esc":
             if self.menu_mode in ("command", "file"):
@@ -1173,7 +1174,9 @@ class _Editor:
         self._update_thinking_hit(height)
 
         out: list[str] = []
-        want_mouse = self.menu_mode is not None or self._thinking_hit is not None
+        # Only capture the mouse while the inline menu is open. Otherwise let
+        # the terminal handle wheel scrolling of the scrollback normally.
+        want_mouse = self.menu_mode is not None and bool(self.menu_entries)
         if want_mouse and not self.mouse_on:
             out.append("\x1b[?1000h\x1b[?1006h")
             self.mouse_on = True
@@ -1238,17 +1241,48 @@ class _Editor:
             self.top_row = max(1, min(height, row + len(notes)))
         self.draw()
 
+    def _handle_resize(self) -> None:
+        """Re-anchor the prompt after SIGWINCH and redraw at the new size."""
+        self._resized = False
+        self._close_menu()
+        width, height = self._size()
+        _rows, cursor_row, _cursor_col = self._render_input(width)
+        position = self.term.query_cursor(0.2)
+        if position is not None:
+            self.top_row = max(1, min(height, position[0] - 1 - cursor_row))
+        else:
+            self.top_row = max(1, min(self.top_row, height))
+        self.term.write(f"\x1b[{self.top_row};1H\x1b[J")
+        self.draw()
+
     # -- main loop --------------------------------------------------------- #
 
     def run(self) -> str | None:
         width, height = self._size()
         position = self.term.query_cursor(0.25)
         self.top_row = position[0] if position is not None else max(1, height - 1)
+        previous_winch: Any = None
+        winch_installed = False
+        if hasattr(signal, "SIGWINCH"):
+            def _on_winch(_signum: int, _frame: Any) -> None:
+                self._resized = True
+
+            try:
+                previous_winch = signal.getsignal(signal.SIGWINCH)
+                signal.signal(signal.SIGWINCH, _on_winch)
+                winch_installed = True
+            except (ValueError, OSError):
+                winch_installed = False
         self.draw()
         try:
             while True:
-                key = self.term.read_key(0.2 if self.notifier is not None else None)
+                if self._resized:
+                    self._handle_resize()
+                key = self.term.read_key(0.15)
                 if key is None:
+                    if self._resized:
+                        self._handle_resize()
+                        continue
                     if self.notifier is not None:
                         try:
                             notes = list(self.notifier() or [])
@@ -1257,6 +1291,8 @@ class _Editor:
                         if notes:
                             self._print_above_prompt(notes)
                     continue
+                if self._resized:
+                    self._handle_resize()
                 if key.kind == "unknown":
                     continue
                 if key.kind == "mouse" and key.button == -1:
@@ -1283,6 +1319,11 @@ class _Editor:
                     self._finish_prompt(None)
                     raise KeyboardInterrupt
         finally:
+            if winch_installed:
+                try:
+                    signal.signal(signal.SIGWINCH, previous_winch)
+                except (ValueError, OSError):
+                    pass
             tail = ""
             if self.mouse_on:
                 tail += "\x1b[?1000l\x1b[?1006l"
