@@ -227,26 +227,30 @@ rm -rf ~/.local/share/agent-run
 ## Repository layout
 
 ```text
-agent-run.py             entry script
-agent_run/
-  cli.py                 command-line interface
-  brand.py               command name, banner header, launcher/rc management, --customize
-  agent.py               coding-agent loop, tools, approvals, history
-  providers.py           Ollama, Anthropic, and OpenAI-compatible providers
-  tools.py               file, search, shell, job, web, ask, subagent, skill tools
-  jobs.py                background shell commands and subagent jobs
-  web.py                 web_search and web_fetch
-  skills.py              skill discovery/loading (SKILL.md frontmatter)
-  mentions.py            @path file attachment expansion
-  commands.py            slash commands, completion, REPL
-  lineedit.py            raw-mode line editor with inline menus
-  config.py              ~/.run/config (TOML) loading and template
-  ui.py                  Rich consoles, logo, palette, live previews
-skills/
-  customize-harness/     bundled skill for AI-driven self-customisation
+README.md                project overview and usage
 install.sh               per-user installer with shell rc and skill setup
+resources/
+  agent-run.py           entry script
+  agent_run/
+    cli.py               command-line interface
+    brand.py             command name, banner header, launcher/rc management, --customize
+    agent.py             coding-agent loop, tools, approvals, history
+    providers.py         Ollama, Anthropic, and OpenAI-compatible providers
+    tools.py             file, search, shell, job, web, ask, subagent, skill tools
+    jobs.py              background shell commands and subagent jobs
+    web.py               web_search and web_fetch
+    skills.py            skill discovery/loading (SKILL.md frontmatter)
+    mentions.py          @path file attachment expansion
+    commands.py          slash commands, completion, REPL
+    lineedit.py          raw-mode line editor with inline menus
+    config.py            ~/.run/config (TOML) loading and template
+    ui.py                Rich consoles, logo, palette, live previews
+  skills/
+    customize-harness/   bundled skill for AI-driven self-customisation
+  requirements.txt       Python dependency list (rich)
+  LICENSE                MIT license
 ```
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](resources/LICENSE).

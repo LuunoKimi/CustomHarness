@@ -9,7 +9,7 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 
 ## Where things live
 
-- Installed program: `~/.local/share/agent-run/` (or `$PREFIX/share/agent-run/` on Termux/custom prefixes). Contains `agent-run.py` and the `agent_run/` package. If running from a git clone, that checkout is the source — edit it there.
+- Installed program: `~/.local/share/agent-run/` (or `$PREFIX/share/agent-run/` on Termux/custom prefixes). Contains `agent-run.py` and the `agent_run/` package. If running from a git clone, that checkout is the source — edit it in `resources/`.
 - Brand: `~/.config/agent-run/brand.json` holds the chosen `name` (the launcher command in `~/.local/bin/<name>`), `banner` (the block-letter header printed at startup), and `rc` (shell rc file with the managed alias block). Users change these with `<command> --customize` (`-c`), or edit the JSON directly. Implementation: `agent_run/brand.py`; block font and header printing: `agent_run/ui.py`.
 - Config: `~/.run/config` (TOML; override with `RUN_CONFIG`). Created on first run or with `agent-run --init-config`.
 - User skills: `~/.config/agent-run/skills/<name>/SKILL.md` or `~/.run/skills/<name>/SKILL.md`. Also `skills/`, `.run/skills/`, and `.opencode/skills/` inside any workspace.
@@ -32,7 +32,7 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 2. Prefer config or a skill over source edits when that can do the job — upgrades and `--uninstall` are safer.
 3. Never put API keys into source, skills, or chat output. Use `api_key_env` or the config file.
 4. Verify Python edits with `python3 -m py_compile <file>` and, when possible, a quick non-interactive run:
-   `python3 agent-run.py --help` or `agent-run --version`.
+   `python3 resources/agent-run.py --help` or `agent-run --version`.
 5. If you edited the installed package at `~/.local/share/agent-run`, restart `agent-run` to pick up code changes (skills are reloaded live; config is read at startup).
 6. Tell the user exactly which files changed and how to undo it.
 

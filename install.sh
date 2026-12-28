@@ -14,6 +14,7 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+RESOURCES_DIR="$SCRIPT_DIR/resources"
 
 usage() {
     cat <<'EOF'
@@ -414,8 +415,8 @@ except Exception:
     exit 0
 fi
 
-[ -f "$SCRIPT_DIR/agent-run.py" ] || die "agent-run.py not found next to install.sh"
-[ -d "$SCRIPT_DIR/agent_run" ] || die "agent_run package not found next to install.sh"
+[ -f "$RESOURCES_DIR/agent-run.py" ] || die "resources/agent-run.py not found next to install.sh"
+[ -d "$RESOURCES_DIR/agent_run" ] || die "resources/agent_run package not found next to install.sh"
 
 find_python 1 || die "python3 not found; install Python 3.11+ or pass --python"
 
@@ -442,7 +443,7 @@ fi
 
 # Read the existing brand (if any) and resolve the command name + banner header.
 brand_helper() {
-    PYTHONPATH="$SCRIPT_DIR" "$PY_PATH" -m agent_run.brand "$@"
+    PYTHONPATH="$RESOURCES_DIR" "$PY_PATH" -m agent_run.brand "$@"
 }
 
 brand_env=$(brand_helper env) || die "could not read brand settings"
@@ -486,8 +487,8 @@ LAUNCHER="$BIN_DIR/$NAME"
 mkdir -p "$BIN_DIR" "$SHARE_DIR" || die "cannot create $PREFIX_DIR (permission denied? try --prefix \$HOME/.local)"
 rm -rf "$SHARE_DIR/agent_run" "$SHARE_DIR/agent-run.py"
 mkdir -p "$SHARE_DIR/agent_run"
-cp "$SCRIPT_DIR/agent-run.py" "$SHARE_DIR/agent-run.py"
-for file in "$SCRIPT_DIR"/agent_run/*.py; do
+cp "$RESOURCES_DIR/agent-run.py" "$SHARE_DIR/agent-run.py"
+for file in "$RESOURCES_DIR"/agent_run/*.py; do
     [ -f "$file" ] || continue
     cp "$file" "$SHARE_DIR/agent_run/"
 done
@@ -514,8 +515,8 @@ chmod 755 "$LAUNCHER"
 # Install bundled skills (never overwrites user-created skills of other names).
 SKILLS_DIR="$HOME/.config/agent-run/skills"
 SKILLS_INSTALLED=0
-if [ "$NO_SKILLS" = 0 ] && [ -d "$SCRIPT_DIR/skills" ]; then
-    for skill_dir in "$SCRIPT_DIR"/skills/*/; do
+if [ "$NO_SKILLS" = 0 ] && [ -d "$RESOURCES_DIR/skills" ]; then
+    for skill_dir in "$RESOURCES_DIR"/skills/*/; do
         [ -f "${skill_dir}SKILL.md" ] || continue
         name=$(basename "$skill_dir")
         mkdir -p "$SKILLS_DIR/$name"
@@ -587,7 +588,7 @@ if [ "$CLEAN" = 1 ]; then
     case "$SCRIPT_DIR" in
         "/"|"$HOME") die "refusing to remove $SCRIPT_DIR" ;;
     esac
-    if [ ! -f "$SCRIPT_DIR/agent-run.py" ] || [ ! -d "$SCRIPT_DIR/agent_run" ]; then
+    if [ ! -f "$RESOURCES_DIR/agent-run.py" ] || [ ! -d "$RESOURCES_DIR/agent_run" ]; then
         die "refusing to remove unexpected directory: $SCRIPT_DIR"
     fi
     cd /
