@@ -104,7 +104,9 @@ Inside the agent:
 /models                       list models from the connected provider
 /mode [ask|auto|read-only]    approval mode for edits and commands
 /think [auto|on|off]          request and display model reasoning
-/history                      browse saved conversations; /history temp (or /tmp) for an ephemeral chat
+/history                      browse saved conversations; /history tmp (or /tmp) for an ephemeral chat
+/notmp                        disable tmp chat and return to saved history
+/update                       fetch the latest version from GitHub and update this install
 /help                         all commands; /exit or Ctrl+D quits
 ```
 
@@ -121,10 +123,17 @@ Conversations are saved automatically after each turn to `~/.customharness/histo
 | `/history delete <id or #>` | Delete a saved conversation |
 | `/history save [title]` | Save the current conversation immediately, with an optional title |
 | `/history new` | Start a fresh session |
-| `/history temp` or `/tmp` | Switch to a temporary session stored under `/tmp/customharness/history/` and removed on exit |
-| `/history saved` | Return to persistent history, migrating the current temporary session |
+| `/history tmp` or `/tmp` | Switch to a tmp session stored under `/tmp/customharness/history/` and removed on exit |
+| `/history notmp` or `/notmp` | Disable tmp mode and save under `~/.customharness/history/`, migrating the current tmp session |
+| `/history saved` | Alias for returning to persistent history and migrating the current tmp session |
 
-The status line shows `history tmp` while temporary mode is active, and the banner shows the active history location. You can override the storage folder with `CUSTOMHARNESS_HISTORY_DIR` (or the base folder with `CUSTOMHARNESS_HOME`). The `/save` and `/load` commands still work for explicit JSON files.
+The status line shows `history tmp` while tmp mode is active, and the banner shows the active history location. You can override the storage folder with `CUSTOMHARNESS_HISTORY_DIR` (or the base folder with `CUSTOMHARNESS_HOME`). The `/save` and `/load` commands still work for explicit JSON files.
+
+## Updating
+
+Run `/update` (or `/upgrade`) inside the agent to download the latest `main` from GitHub and sync `agent-run.py`, the `agent_run/` package, and the bundled skill into the current install. It reports what changed, skips unchanged files if you're already current, and backs up the previous runtime to `~/.customharness/backups/updates/` before writing. Restart the command to load the new version; your config, conversation history, and custom skills are untouched.
+
+For forks or branches, set `CUSTOMHARNESS_REPO_URL` (for example `https://github.com/you/CustomHarness`) and optionally `CUSTOMHARNESS_BRANCH`.
 
 ## Providers
 
@@ -215,7 +224,7 @@ CustomHarness is built to be reshaped. Every meaningful part of the agent is pla
 - Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
 - Brand: `~/.config/agent-run/brand.json` holds the installed command name, startup banner header, and the shell rc file that carries the managed alias block. Change it with `<command> --customize` or edit the JSON directly.
 - Input history: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
-- Conversation history: `~/.customharness/history/` auto-saves interactive chats; temporary sessions live in `/tmp/customharness/history/` and are deleted on exit. Override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`.
+- Conversation history: `~/.customharness/history/` auto-saves interactive chats; tmp sessions live in `/tmp/customharness/history/` and are deleted on exit. Override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`.
 - Skills: `skills/<name>/SKILL.md`, `.run/skills/<name>/SKILL.md`, `.opencode/skills/` in the workspace, or `~/.run/skills/<name>/SKILL.md`.
 
 Global environment overrides:
@@ -225,6 +234,8 @@ Global environment overrides:
 - `RUN_CONFIG` — config file path
 - `CUSTOMHARNESS_HISTORY_DIR` — conversation history directory (default `~/.customharness/history`)
 - `CUSTOMHARNESS_HOME` — base directory for CustomHarness data (default `~/.customharness`)
+- `CUSTOMHARNESS_REPO_URL` — GitHub repository used by `/update` (default `https://github.com/LuunoKimi/CustomHarness`)
+- `CUSTOMHARNESS_BRANCH` — branch fetched by `/update` (default `main`)
 - `NO_COLOR` — disable colored output
 
 ## Uninstall
@@ -258,6 +269,7 @@ resources/
     brand.py             command name, banner header, launcher/rc management, --customize
     agent.py             coding-agent loop, tools, approvals, autosave hooks
     history.py           conversation snapshots, /history list/load/delete, /tmp sessions
+    updater.py           GitHub archive fetch, backup, and in-place runtime update
     providers.py         Ollama, Anthropic, and OpenAI-compatible providers
     tools.py             file, search, shell, job, web, ask, subagent, skill tools
     jobs.py              background shell commands and subagent jobs

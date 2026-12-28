@@ -147,7 +147,7 @@ class UI:
         tag.append("◆ ", style=f"bold {VIOLET}")
         tag.append("coding agent platform", style=MUTED)
         tag.append("  ·  ", style=MUTED)
-        tag.append(f"v{__version__}", style=MUTED)
+        tag.append(f"V{__version__}", style=MUTED)
         self.console.print(Text(""))
         self.console.print(tag)
 

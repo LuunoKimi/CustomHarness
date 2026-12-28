@@ -13,8 +13,9 @@ CustomHarness is a deliberately hackable coding agent. Almost everything is a pl
 - Brand: `~/.config/agent-run/brand.json` holds the chosen `name` (the launcher command in `~/.local/bin/<name>`), `banner` (the block-letter header printed at startup), and `rc` (shell rc file with the managed alias block). Users change these with `<command> --customize` (`-c`), or edit the JSON directly. Implementation: `agent_run/brand.py`; block font and header printing: `agent_run/ui.py`.
 - Config: `~/.run/config` (TOML; override with `RUN_CONFIG`). Created on first run or with `agent-run --init-config`.
 - User skills: `~/.config/agent-run/skills/<name>/SKILL.md` or `~/.run/skills/<name>/SKILL.md`. Also `skills/`, `.run/skills/`, and `.opencode/skills/` inside any workspace.
+- Updates: `/update` (alias `/upgrade`) downloads the latest GitHub branch archive, syncs runtime files and the bundled skill, and backs up the previous runtime to `~/.customharness/backups/updates/`. Implementation: `agent_run/updater.py` and `cmd_update` in `commands.py`; override with `CUSTOMHARNESS_REPO_URL` / `CUSTOMHARNESS_BRANCH`.
 - Input history: `~/.local/state/agent-run/history`.
-- Conversation history: `~/.customharness/history/` (override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`). Auto-saved after each turn; `/history` lists/loads/deletes sessions, and `/history temp` or `/tmp` switches to an ephemeral session under `/tmp/customharness/history/` that is removed on exit. Implementation: `agent_run/history.py`, with autosave hooks in `agent.py` and command handlers in `commands.py`.
+- Conversation history: `~/.customharness/history/` (override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`). Auto-saved after each turn; `/history` lists/loads/deletes sessions, and `/history tmp` or `/tmp` switches to an ephemeral session under `/tmp/customharness/history/` that is removed on exit (`/history notmp` or `/notmp` disables tmp mode and returns to saved history). Implementation: `agent_run/history.py`, with autosave hooks in `agent.py` and command handlers in `commands.py`.
 
 ## Common requests → where to edit
 

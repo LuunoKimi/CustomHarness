@@ -408,7 +408,7 @@ class Agent:
         if self.history_store is not None:
             store = self.history_store
             if store.temporary:
-                history_value = f"temporary · {store.temp_root} (removed on exit)"
+                history_value = f"tmp · {store.temp_root} (removed on exit)"
                 history_color = YELLOW
             else:
                 history_value = f"auto-saved · {store.root}"

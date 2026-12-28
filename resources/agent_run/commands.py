@@ -39,6 +39,7 @@ from .providers import (
     provider_specs,
     resolve_model,
 )
+from .updater import UpdateError, branch_name, perform_update, repo_url
 from .ui import (
     ACCENT,
     CYAN,
@@ -348,9 +349,10 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         ("Session", "/stats", "show session and last-round stats"),
         (
             "Session",
-            "/history [list|temp|saved|load|delete|save]",
-            "browse/load/delete saved chats · temp uses /tmp and vanishes on exit · shortcut: /tmp",
+            "/history [list|tmp|notmp|saved|load|delete|save]",
+            "browse/load/delete saved chats · tmp uses /tmp and vanishes on exit · shortcuts: /tmp, /notmp",
         ),
+        ("Session", "/update", "fetch the latest version from GitHub and update this install"),
         ("Session", "/save [path]", "save the conversation to JSON"),
         ("Session", "/load <path>", "load a conversation from JSON"),
     ]
@@ -1132,7 +1134,7 @@ def cmd_history(agent: Agent, arg: str) -> None:
     if not text or lower in ("list", "ls"):
         records = store.list_sessions()
         mode = (
-            f"temporary · {store.temp_root} (cleared on exit)"
+            f"tmp · {store.temp_root} (cleared on exit)"
             if store.temporary
             else f"saved · {store.root}"
         )
@@ -1150,11 +1152,11 @@ def cmd_history(agent: Agent, arg: str) -> None:
         if not records:
             ui.note(
                 "no saved conversations yet — send a message to start one, "
-                "or use /history temp (or /tmp) for an ephemeral chat"
+                "or use /history tmp (or /tmp) for an ephemeral chat"
             )
             ui.console.print(
                 Text(
-                    "/history temp · /history saved · /history load <id|#> · "
+                    "/history tmp · /history saved · /history load <id|#> · "
                     "/history delete <id|#> · /history save [title]",
                     style=MUTED,
                 )
@@ -1195,7 +1197,7 @@ def cmd_history(agent: Agent, arg: str) -> None:
         lines.append(Text(""))
         lines.append(
             Text(
-                "/history load <id|#>  ·  /history temp  ·  /history saved  ·  "
+                "/history load <id|#>  ·  /history tmp  ·  /history saved  ·  "
                 "/history delete <id|#>  ·  /history save [title]",
                 style=MUTED,
             )
@@ -1216,23 +1218,42 @@ def cmd_history(agent: Agent, arg: str) -> None:
     action = parts[0].lower()
     rest = parts[1].strip() if len(parts) > 1 else ""
 
-    if action in ("temp", "temporary", "tmp", "/tmp") or (
-        action == "mode" and rest.lower() in ("temp", "temporary", "tmp", "/tmp")
+    if action in ("tmp", "/tmp") or (
+        action == "mode" and rest.lower() in ("tmp", "/tmp")
     ):
         store.set_temporary(True)
-        ui.ok("temporary session enabled — messages stay in /tmp and are removed on exit")
-        ui.note(f"temporary history: {store.temp_root}")
-        ui.note("use /history saved to store future sessions under ~/.customharness/history")
+        ui.ok("tmp session enabled — messages stay in /tmp and are removed on exit")
+        ui.note(f"tmp history: {store.temp_root}")
+        ui.note("use /history notmp (or /notmp) to return to saved history")
         return
 
-    if action in ("saved", "save-to-disk", "persist", "persistent", "permanent", "on") or (
-        action == "mode" and rest.lower() in ("saved", "persist", "persistent", "permanent", "on")
+    if action in (
+        "saved",
+        "save-to-disk",
+        "persist",
+        "persistent",
+        "permanent",
+        "on",
+        "notmp",
+        "/notmp",
+    ) or (
+        action == "mode"
+        and rest.lower()
+        in ("saved", "persist", "persistent", "permanent", "on", "notmp", "/notmp")
     ):
         was_temporary = store.temporary
         store.set_temporary(False)
         if agent.messages:
             agent.autosave_history()
-        if was_temporary and store.active_path is not None:
+        if action in ("notmp", "/notmp"):
+            if was_temporary and store.active_path is not None:
+                ui.ok(
+                    f"tmp mode disabled — saved session {store.active_id} "
+                    f"to {store.active_path}"
+                )
+            else:
+                ui.ok(f"tmp mode disabled — future sessions are saved under {store.root}")
+        elif was_temporary and store.active_path is not None:
             ui.ok(f"saved session {store.active_id} to {store.active_path}")
         else:
             ui.ok(f"sessions are saved under {store.root}")
@@ -1294,17 +1315,75 @@ def cmd_history(agent: Agent, arg: str) -> None:
                 (store.active_id or "(new)", f"bold {ACCENT}"),
             )
         )
-        ui.console.print(Text.assemble(("mode     ", MUTED), ("temporary" if store.temporary else "saved", YELLOW if store.temporary else "")))
+        ui.console.print(Text.assemble(("mode     ", MUTED), ("tmp" if store.temporary else "saved", YELLOW if store.temporary else "")))
         ui.console.print(Text.assemble(("folder   ", MUTED), str(store.active_root)))
         return
 
     ui.print_error(
-        "usage: /history [list|temp|saved|load <id|#>|delete <id|#>|save [title]|new|current]"
+        "usage: /history [list|tmp|notmp|saved|load <id|#>|delete <id|#>|save [title]|new|current]"
     )
 
 
 def cmd_tmp(agent: Agent, _arg: str) -> None:
-    cmd_history(agent, "temp")
+    cmd_history(agent, "tmp")
+
+
+def cmd_notmp(agent: Agent, _arg: str) -> None:
+    cmd_history(agent, "notmp")
+
+
+def cmd_update(agent: Agent, arg: str) -> None:
+    ui = agent.ui
+    target = arg.strip() or None
+    source = repo_url()
+    branch = branch_name()
+    ui.note(f"checking {source} ({branch}) for updates…")
+    try:
+        if ui.live_enabled:
+            with ui.console.status(
+                "[bold]fetching latest CustomHarness from GitHub…[/]",
+                spinner="dots",
+            ):
+                result = perform_update(target=target)
+        else:
+            result = perform_update(target=target)
+    except UpdateError as exc:
+        ui.print_error(str(exc))
+        ui.note(
+            "to update from a fork, set CUSTOMHARNESS_REPO_URL "
+            "(and optionally CUSTOMHARNESS_BRANCH)"
+        )
+        return
+    if not result.changed:
+        ui.ok(f"already up to date — V{result.new_version or result.old_version}")
+        ui.note(f"checked {result.source}")
+        return
+    ui.ok(
+        f"updated CustomHarness V{result.old_version} → V{result.new_version}"
+    )
+    ui.note(f"install: {result.target}")
+    changed_bits: list[str] = []
+    if result.updated:
+        changed_bits.append(f"{len(result.updated)} updated")
+    if result.added:
+        changed_bits.append(f"{len(result.added)} added")
+    if result.removed:
+        changed_bits.append(f"{len(result.removed)} removed")
+    if changed_bits:
+        ui.note("files: " + ", ".join(changed_bits))
+    names = result.updated + result.added
+    if names:
+        preview = ", ".join(names[:6])
+        if len(names) > 6:
+            preview += f", … +{len(names) - 6} more"
+        ui.console.print(Text("  " + preview, style=MUTED))
+    if result.backup is not None:
+        ui.note(f"backup: {result.backup}")
+    if result.note:
+        ui.warn(result.note)
+    ui.note(
+        "restart the command to use the new version — config, skills, and history are kept"
+    )
 
 
 def cmd_save(agent: Agent, arg: str) -> None:
@@ -1537,6 +1616,7 @@ _ALIASES = {
     "/set": "/options",
     "/quit": "/exit",
     "/bye": "/exit",
+    "/upgrade": "/update",
 }
 
 _COMMANDS: dict[str, Callable[[Agent, str], None]] = {
@@ -1560,6 +1640,8 @@ _COMMANDS: dict[str, Callable[[Agent, str], None]] = {
     "/stats": cmd_stats,
     "/history": cmd_history,
     "/tmp": cmd_tmp,
+    "/notmp": cmd_notmp,
+    "/update": cmd_update,
     "/save": cmd_save,
     "/load": cmd_load,
 }
@@ -1590,8 +1672,10 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/think", "request and display model thinking"),
     ("/options", "show or set generation options"),
     ("/stats", "show session and last-round stats"),
-    ("/history", "browse saved chats, or /history temp for an ephemeral chat"),
-    ("/tmp", "start a temporary chat session (not saved)"),
+    ("/history", "browse saved chats, or /history tmp for an ephemeral chat"),
+    ("/tmp", "start a tmp chat session (not saved)"),
+    ("/notmp", "disable tmp mode and save to history"),
+    ("/update", "fetch the latest version from GitHub and update"),
     ("/save", "save the conversation to JSON"),
     ("/load", "load a conversation from JSON"),
     ("/exit", "quit the session (aliases /quit, /bye)"),
@@ -1823,7 +1907,8 @@ def completion_candidates(agent: Agent, line: str) -> list[tuple[str, str]]:
         tokens = rest.split()
         actions = (
             "list",
-            "temp",
+            "tmp",
+            "notmp",
             "saved",
             "load",
             "save",
@@ -2102,7 +2187,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
             elif text.startswith("/"):
                 if not handle_command(agent, text):
                     return False
-                if not text.lower().startswith(("/history", "/tmp")):
+                if not text.lower().startswith(("/history", "/tmp", "/notmp")):
                     agent.autosave_history()
                 continue
             agent.ask(text)

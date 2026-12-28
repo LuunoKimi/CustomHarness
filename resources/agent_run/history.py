@@ -1,8 +1,8 @@
 """Persistent conversation history for CustomHarness.
 
 Interactive conversations are auto-saved to ``~/.customharness/history`` by
-default.  A temporary session (``/history temp`` or ``/tmp``) is written under
-the system temp directory instead and removed when the session exits.
+default.  A tmp session (``/history tmp`` or ``/tmp``) is written under
+the system tmp directory instead and removed when the session exits.
 """
 
 from __future__ import annotations
