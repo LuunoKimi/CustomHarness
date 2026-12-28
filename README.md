@@ -14,7 +14,7 @@ Works on Linux, macOS, and Termux/Android. Pure standard library otherwise (no b
 ## Installation
 
 ```bash
-git clone https://github.com/LunoKimi/CustomHarness.git
+git clone https://github.com/LuunoKimi/CustomHarness.git
 cd CustomHarness
 ./install.sh
 ```
@@ -210,7 +210,7 @@ Global environment overrides:
 From a clone of the repository:
 
 ```bash
-git clone https://github.com/LunoKimi/CustomHarness.git
+git clone https://github.com/LuunoKimi/CustomHarness.git
 cd CustomHarness
 ./install.sh --uninstall
 ```
