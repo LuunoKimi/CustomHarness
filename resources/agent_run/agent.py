@@ -655,6 +655,37 @@ class Agent:
                 self._history_warned = True
             return None
 
+    def _drain_dock_shell_commands(self, live: Live | None = None) -> None:
+        """Run ``!command`` lines typed into the dock while the model streams."""
+        dock = getattr(self.ui, "dock", None)
+        if dock is None:
+            return
+        commands = dock.take_shell_commands()
+        if not commands:
+            return
+        stopped = False
+        if live is not None:
+            try:
+                live.stop()
+                stopped = True
+            except Exception:
+                stopped = False
+        try:
+            runner = getattr(self.ui, "run_manual_shell", None)
+            for command in commands:
+                if callable(runner):
+                    runner(command)
+                else:
+                    from .commands import run_manual_command
+
+                    run_manual_command(self, command)
+        finally:
+            if stopped and live is not None:
+                try:
+                    live.start(refresh=True)
+                except Exception:
+                    pass
+
     def collect_job_notifications(self) -> list[Text]:
         """Report newly finished background jobs and queue them as notes.
 
@@ -724,13 +755,22 @@ class Agent:
                     for note in notes:
                         self.ui.console.print(note)
                 turn = self._stream_assistant()
+                self._drain_dock_shell_commands()
                 if turn.error is not None or turn.interrupted:
                     return
                 if not turn.tool_calls:
                     return
                 self.last_step_count = step
-                for call in turn.tool_calls:
-                    self._execute_tool(call)
+                dock = getattr(self.ui, "dock", None)
+                if dock is not None:
+                    dock.pause_input()
+                try:
+                    for call in turn.tool_calls:
+                        self._execute_tool(call)
+                finally:
+                    if dock is not None:
+                        dock.resume_input()
+                self._drain_dock_shell_commands()
             if not self.silent:
                 self.ui.warn(
                     f"stopped after {self.max_steps} tool steps — send another message to continue"
@@ -797,8 +837,10 @@ class Agent:
                 live = None
                 preview = None
 
+        self._drain_dock_shell_commands(live)
         try:
             for event in stream:
+                self._drain_dock_shell_commands(live)
                 kind = event.get("type")
                 if kind == "thinking":
                     text = event.get("text") or ""

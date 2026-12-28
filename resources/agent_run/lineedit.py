@@ -1368,6 +1368,7 @@ def edit_line(
     thinking_region: Callable[[], tuple[int, int | None, int | None] | None] | None = None,
     thinking_toggle: Callable[[], bool] | None = None,
     notifier: Callable[[], Sequence[Any]] | None = None,
+    initial_text: str = "",
 ) -> str | None:
     """Read one line with the inline menu editor.
 
@@ -1388,6 +1389,8 @@ def edit_line(
         thinking_toggle=thinking_toggle,
         notifier=notifier,
     )
+    if initial_text:
+        editor.set_text(initial_text)
     term.open()
     try:
         return editor.run()

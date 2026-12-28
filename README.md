@@ -107,12 +107,21 @@ Inside the agent:
 /history                      browse saved conversations; /history tmp (or /tmp) for an ephemeral chat
 /notmp                        disable tmp chat and return to saved history
 /update                       fetch the latest version from GitHub and update this install
+!ls                           run a shell command directly in the workspace (manual shell escape)
 /help                         all commands; /exit or Ctrl+D quits
 ```
 
+Prefix any input with `!` to run it as a shell command in the workspace without sending it to the model — for example `!git status`, `!ls -la`, or `!pytest -q`. The command inherits your terminal, works with continuations, and reports its exit status below its output. During a model response, `!command` runs immediately with captured output, while the model keeps working.
+
 While the model thinks, the header shows an animated spinner and elapsed time; `Ctrl+T` expands or collapses the last thinking block, keeping the answer in its own section below. Mouse-wheel scrolling works normally when no inline menu is open, including after resizing the terminal.
 
-While a response is running, the prompt box stays docked at the bottom of the terminal; streaming thinking, output, tool calls, and the final reply scroll above it in a reserved scroll region. The box returns to editable input as soon as the response finishes.
+While a response is running, the prompt box stays docked at the bottom of the terminal **and remains editable**; streaming thinking, output, tool calls, and the final reply scroll above it in a reserved scroll region. You can:
+
+- type a normal message and press Enter — it is queued, shown in the prompt status (`queued 1`), and sent to the model automatically as soon as the current task finishes;
+- type `!command` and press Enter — it runs immediately and its output appears above the dock while the model continues;
+- keep editing or leave a draft — unfinished input is preserved and restored into the next prompt.
+
+The dock’s input pauses briefly while tools/approval prompts run, then resumes automatically.
 
 ## Interactive connect UI
 

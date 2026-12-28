@@ -7,6 +7,7 @@ import glob
 import json
 import os
 import shlex
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -49,6 +50,7 @@ from .ui import (
     GUTTER,
     MUTED,
     RED,
+    TEXT,
     VIOLET,
     YELLOW,
     UI,
@@ -58,6 +60,7 @@ from .ui import (
     readline,
     short_count,
     think_label,
+    tool_status_line,
 )
 
 # --------------------------------------------------------------------------- #
@@ -377,7 +380,7 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         last_group = group
         table.add_row(group_cell, Text(command, style=f"bold {ACCENT}"), Text(description))
     hint = Text(
-        "Tab completes commands, models, providers, paths, and @files  ·  @path attaches workspace files to a message  ·  Ctrl+T expands thinking  ·  Ctrl+B backgrounds a running command  ·  \\ continues on the next line  ·  // sends a literal / message",
+        "Tab completes commands, models, providers, paths, and @files  ·  @path attaches workspace files to a message  ·  !command runs a shell command directly  ·  Ctrl+T expands thinking  ·  Ctrl+B backgrounds a running command  ·  \\ continues on the next line  ·  // sends a literal / message",
         style=MUTED,
     )
     if agent.provider is None:
@@ -2507,6 +2510,54 @@ def prompt_line(prompt: str) -> str | None:
         return None
 
 
+def run_manual_command(agent: Agent, command: str) -> None:
+    """Run a user-typed shell command directly with ``!command``."""
+    ui = agent.ui
+    command = command.strip()
+    if not command:
+        ui.print_error("usage: !<shell command>  (e.g. !ls or !git status)")
+        return
+    line = Text()
+    line.append("  ! ", style=f"bold {CYAN}")
+    line.append(command, style=f"bold {TEXT}")
+    ui.console.print(line)
+    started = time.monotonic()
+    capture = getattr(ui, "dock", None) is not None
+    try:
+        if capture:
+            completed = subprocess.run(
+                command,
+                shell=True,
+                cwd=str(agent.workspace),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+        else:
+            completed = subprocess.run(
+                command,
+                shell=True,
+                cwd=str(agent.workspace),
+            )
+    except KeyboardInterrupt:
+        ui.console.print()
+        ui.console.print(Text("  ⊘ interrupted", style=f"bold {YELLOW}"))
+        return
+    except OSError as exc:
+        ui.print_error(f"could not run command: {exc}")
+        return
+    elapsed = time.monotonic() - started
+    code = completed.returncode
+    if capture:
+        output = (completed.stdout or "").rstrip("\n")
+        if output:
+            ui.console.print(Text(output, style="" if code == 0 else MUTED))
+    ui.console.print()
+    ui.console.print(tool_status_line(code == 0, f"exit {code} · {elapsed:.2f}s"))
+
+
 def repl(agent: Agent, interactive: bool) -> bool:
     """Read-and-execute loop. Returns True when ended by EOF, False on /exit."""
     ui = agent.ui
@@ -2522,6 +2573,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
         return prompt_status_items(agent)
 
     ui.dock_status_items = status_items
+    ui.run_manual_shell = lambda command: run_manual_command(agent, command)
 
     def notifier() -> list[Any]:
         notes = agent.collect_job_notifications()
@@ -2538,65 +2590,85 @@ def repl(agent: Agent, interactive: bool) -> bool:
     elif interactive:
         setup_readline(agent)
 
+    pending: list[str] = []
     try:
         while True:
-            buf: list[str] = []
-            eof = False
-            while True:
-                glyph = "❯" if not buf else "…"
-                try:
-                    if use_editor:
-                        line = edit_line(
-                            glyph,
-                            ui,
-                            menu_entries,
-                            completer=completer,
-                            history=history,
-                            status_items=status_items,
-                            thinking_region=agent.thinking_region,
-                            thinking_toggle=agent.toggle_thinking,
-                            notifier=notifier,
-                        )
-                    else:
-                        prompt_text = ui.styled_prompt(glyph) if interactive else ""
-                        line = prompt_line(prompt_text)
-                except KeyboardInterrupt:
-                    agent.last_reply_block = None
-                    now = time.monotonic()
-                    if not buf and now - last_interrupt < 1.5:
-                        ui.console.print()
-                        return False
-                    if not buf:
-                        last_interrupt = now
-                        ui.console.print(
-                            Text("(press Ctrl+C again or Ctrl+D to exit)", style=MUTED)
-                        )
-                    else:
-                        ui.console.print(Text("(input cancelled)", style=MUTED))
-                    buf = []
-                    break
-                # The prompt box stays on screen after this line, so a clickable
-                # thinking block above it is no longer directly adjacent.
+            if pending:
+                text = pending.pop(0)
                 agent.last_reply_block = None
-                if line is None:
-                    if not buf:
-                        eof = True
-                    break
-                if not buf:
-                    if not line.strip():
+                ui.console.print(
+                    Text.assemble(("❯ ", f"bold {ACCENT}"), (text, ""))
+                )
+            else:
+                buf: list[str] = []
+                eof = False
+                draft = str(getattr(ui, "dock_draft", "") or "")
+                if draft:
+                    ui.dock_draft = ""
+                while True:
+                    glyph = "❯" if not buf else "…"
+                    try:
+                        if use_editor:
+                            line = edit_line(
+                                glyph,
+                                ui,
+                                menu_entries,
+                                completer=completer,
+                                history=history,
+                                status_items=status_items,
+                                thinking_region=agent.thinking_region,
+                                thinking_toggle=agent.toggle_thinking,
+                                notifier=notifier,
+                                initial_text=draft if not buf else "",
+                            )
+                        else:
+                            prompt_text = ui.styled_prompt(glyph) if interactive else ""
+                            if not buf and draft:
+                                prompt_text += draft
+                            line = prompt_line(prompt_text)
+                    except KeyboardInterrupt:
+                        agent.last_reply_block = None
+                        now = time.monotonic()
+                        if not buf and now - last_interrupt < 1.5:
+                            ui.console.print()
+                            return False
+                        if not buf:
+                            last_interrupt = now
+                            ui.console.print(
+                                Text(
+                                    "(press Ctrl+C again or Ctrl+D to exit)",
+                                    style=MUTED,
+                                )
+                            )
+                        else:
+                            ui.console.print(Text("(input cancelled)", style=MUTED))
+                        buf = []
                         break
-                    last_interrupt = 0.0
-                if continues_on_next_line(line):
-                    buf.append(line.rstrip()[:-1])
+                    # The prompt box stays on screen after this line, so a clickable
+                    # thinking block above it is no longer directly adjacent.
+                    agent.last_reply_block = None
+                    if line is None:
+                        if not buf:
+                            eof = True
+                        break
+                    if not buf:
+                        if not line.strip():
+                            break
+                        last_interrupt = 0.0
+                    if continues_on_next_line(line):
+                        buf.append(line.rstrip()[:-1])
+                        continue
+                    buf.append(line)
+                    break
+                if eof:
+                    return True
+                if not buf:
                     continue
-                buf.append(line)
-                break
-            if eof:
-                return True
-            if not buf:
-                continue
-            text = "\n".join(buf).strip()
-            if not text:
+                text = "\n".join(buf).strip()
+                if not text:
+                    continue
+            if text.startswith("!"):
+                run_manual_command(agent, text[1:])
                 continue
             if text.startswith("//"):
                 text = text[1:]
@@ -2607,6 +2679,10 @@ def repl(agent: Agent, interactive: bool) -> bool:
                     agent.autosave_history()
                 continue
             agent.ask(text)
+            queued = getattr(ui, "dock_queue", None)
+            if queued:
+                pending.extend(list(queued))
+                queued.clear()
     finally:
         if use_editor:
             save_history_lines(history)

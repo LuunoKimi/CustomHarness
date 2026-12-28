@@ -68,6 +68,11 @@ class UI:
         # Rows reserved at the bottom by the persistent prompt dock while a
         # response is streaming; live previews must stay above this region.
         self.reserved_rows = 0
+        self.dock = None
+        self.dock_queue: list[str] = []
+        self.dock_draft = ""
+        self.dock_status_items = None
+        self.run_manual_shell = None
 
     # -- output helpers --------------------------------------------------- #
 
