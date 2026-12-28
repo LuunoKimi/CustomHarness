@@ -1,0 +1,43 @@
+---
+name: customize-harness
+description: Reshape CustomHarness itself — change providers, models, skills, instructions, approval modes, UI palette/logo, tools, or commands, then verify the change.
+---
+
+# Customize CustomHarness
+
+CustomHarness is a deliberately hackable coding agent. Almost everything is a plain file or a small Python module. When the user asks to customize it, make the change in the right place, verify it, and tell them what to restart.
+
+## Where things live
+
+- Installed program: `~/.local/share/agent-run/` (or `$PREFIX/share/agent-run/` on Termux/custom prefixes). Contains `agent-run.py` and the `agent_run/` package. If running from a git clone, that checkout is the source — edit it there.
+- Config: `~/.run/config` (TOML; override with `RUN_CONFIG`). Created on first run or with `agent-run --init-config`.
+- User skills: `~/.config/agent-run/skills/<name>/SKILL.md` or `~/.run/skills/<name>/SKILL.md`. Also `skills/`, `.run/skills/`, and `.opencode/skills/` inside any workspace.
+- History: `~/.local/state/agent-run/history`.
+
+## Common requests → where to edit
+
+- **Add or change a provider / model / alias / context length**: edit `~/.run/config`. Custom endpoints go under `[providers.<name>]` with `base_url`, `api_key` or `api_key_env`, optional `headers`, `extra_body`, `type = "openai" | "anthropic" | "ollama"`. Per-model overrides go under `[[models]]`. Provider defaults live in `agent_run/providers.py`.
+- **Add a skill**: create `~/.config/agent-run/skills/<name>/SKILL.md` with `name:` and `description:` frontmatter and instructions in the body. The agent discovers it on the next turn.
+- **Change standing instructions**: prefer `/system <text>` in the session or `-s "..."` on the command line. For a permanent built-in prompt change, edit `BASE_SYSTEM_PROMPT` in `agent_run/agent.py`.
+- **Change approval behaviour**: `/mode ask|auto|read-only` in the session (maps to `--yolo` / `--read-only` at startup). Mode handling lives in `agent_run/agent.py`.
+- **Change the UI**: palette constants (`ACCENT`, `VIOLET`, `CYAN`, `GREEN`, `YELLOW`, `RED`, `MUTED`, `TEXT`) and `logo_lines()` are in `agent_run/ui.py`. Tool status lines, headers, and streaming previews are in the same file.
+- **Add or change a command**: commands are defined in `agent_run/commands.py`; argument completion lives beside them.
+- **Add or change a tool**: tool schemas and handlers are in `agent_run/tools.py` (filesystem, search, shell, jobs, web, ask, subagent, skill). `agent_run/jobs.py` handles background shells and subagents.
+
+## Working safely
+
+1. Read the current file before editing; keep a short backup of installed source if the user is experimenting (`cp file file.bak`).
+2. Prefer config or a skill over source edits when that can do the job — upgrades and `--uninstall` are safer.
+3. Never put API keys into source, skills, or chat output. Use `api_key_env` or the config file.
+4. Verify Python edits with `python3 -m py_compile <file>` and, when possible, a quick non-interactive run:
+   `python3 agent-run.py --help` or `agent-run --version`.
+5. If you edited the installed package at `~/.local/share/agent-run`, restart `agent-run` to pick up code changes (skills are reloaded live; config is read at startup).
+6. Tell the user exactly which files changed and how to undo it.
+
+## Example requests that should use this skill
+
+- "Add a provider for my local vLLM server at http://127.0.0.1:8000/v1."
+- "Write a skill that makes you always run the test suite before finishing."
+- "Change the accent colour to green and rename the logo tagline."
+- "Add a `/review` command that asks the model to review the current diff."
+- "Set my default model and make edits ask for approval again."

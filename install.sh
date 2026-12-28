@@ -23,15 +23,17 @@ Options:
   --python CMD     Python interpreter to use (default: python3)
   --no-deps        skip the automatic pip install of the 'rich' dependency
   --uninstall      remove the installed program and shell rc entry
-                   (keeps config and history)
+                   (keeps config, history, and skills)
   --clean          remove the cloned repository directory after installing
   --no-rc          do not edit any shell rc file
+  --no-skills      do not install the bundled skills into ~/.config/agent-run/skills
   --rc FILE        write the shell entry to FILE instead of auto-detecting
   -h, --help       show this help
 
 Layout:
   PREFIX/bin/agent-run            command-line launcher
   PREFIX/share/agent-run/         Python package and entry script
+  ~/.config/agent-run/skills/     bundled skills (customize-harness)
 
 After installing, reload your shell (or open a new terminal) and run
 `agent-run --help` or `agent-run --init-config`.
@@ -50,6 +52,7 @@ UNINSTALL=0
 NO_DEPS=0
 CLEAN=0
 NO_RC=0
+NO_SKILLS=0
 RC_OPT=""
 
 while [ $# -gt 0 ]; do
@@ -95,6 +98,10 @@ while [ $# -gt 0 ]; do
             ;;
         --no-rc)
             NO_RC=1
+            shift
+            ;;
+        --no-skills)
+            NO_SKILLS=1
             shift
             ;;
         -h|--help)
@@ -323,7 +330,7 @@ if [ "$UNINSTALL" = 1 ]; then
     else
         echo "Uninstalled agent-run from $PREFIX_DIR"
     fi
-    echo "Kept your config (${RUN_CONFIG:-$HOME/.run/config}) and history (~/.local/state/agent-run)."
+    echo "Kept your config (${RUN_CONFIG:-$HOME/.run/config}), history (~/.local/state/agent-run), and skills (~/.config/agent-run/skills)."
     exit 0
 fi
 
@@ -379,6 +386,19 @@ Path(target).write_text(text, encoding="utf-8")
 PYEOF
 chmod 755 "$LAUNCHER"
 
+# Install bundled skills (never overwrites user-created skills of other names).
+SKILLS_DIR="$HOME/.config/agent-run/skills"
+SKILLS_INSTALLED=0
+if [ "$NO_SKILLS" = 0 ] && [ -d "$SCRIPT_DIR/skills" ]; then
+    for skill_dir in "$SCRIPT_DIR"/skills/*/; do
+        [ -f "${skill_dir}SKILL.md" ] || continue
+        name=$(basename "$skill_dir")
+        mkdir -p "$SKILLS_DIR/$name"
+        cp "${skill_dir}SKILL.md" "$SKILLS_DIR/$name/SKILL.md"
+        SKILLS_INSTALLED=$((SKILLS_INSTALLED + 1))
+    done
+fi
+
 if "$PY" -c 'import rich' >/dev/null 2>&1; then
     VERSION=$("$LAUNCHER" --version 2>&1) || die "installed command failed to run: $VERSION"
 else
@@ -405,6 +425,11 @@ echo "  command:  $LAUNCHER"
 echo "  package:  $SHARE_DIR"
 echo "  python:   $PY_PATH"
 echo "  config:   ${RUN_CONFIG:-$HOME/.run/config}"
+if [ "$SKILLS_INSTALLED" -gt 0 ]; then
+    echo "  skills:   $SKILLS_DIR ($SKILLS_INSTALLED bundled)"
+elif [ "$NO_SKILLS" = 1 ]; then
+    echo "  skills:   not changed (--no-skills)"
+fi
 if [ "$RC_UPDATED" = 1 ]; then
     echo "  shell:    $RC_FILE (agent-run alias added)"
 elif [ "$NO_RC" = 1 ]; then

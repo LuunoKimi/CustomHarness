@@ -46,6 +46,7 @@ Or let the installer remove the clone itself:
 | `--no-deps` | Skip the automatic `pip install rich` |
 | `--clean` | Remove the cloned repository directory after installing |
 | `--no-rc` | Do not edit any shell rc file |
+| `--no-skills` | Do not install the bundled skills into `~/.config/agent-run/skills` |
 | `--rc FILE` | Write the shell entry to `FILE` instead of auto-detecting |
 | `--uninstall` | Remove the launcher, installed package, and shell rc entry (keeps config/history) |
 
@@ -163,7 +164,7 @@ CustomHarness is built to be reshaped. Every meaningful part of the agent is pla
 - **Skills** — drop a `SKILL.md` in `skills/`, `.run/skills/`, `~/.run/skills/`, or `~/.config/agent-run/skills/`. The agent discovers it and loads it with the `skill` tool when a task matches.
 - **Instructions** — add standing instructions with `/system <text>` or `agent-run -s "..."`; switch approval behaviour with `/mode ask|auto|read-only`.
 - **Generation and UI** — tune `/options`, `/think`, and `/mode`; tweak the palette, logo, commands, or tools directly in the Python source.
-- **Use AI to customise it** — because CustomHarness is a coding agent, you can point it at its own files (`agent-run --cwd ~`) and ask it to write a skill, rewrite your instructions, add a provider, or change the UI. You get the change without editing code by hand.
+- **Use AI to customise it** — because CustomHarness is a coding agent, you can point it at its own files (`agent-run --cwd ~`) and ask it to write a skill, rewrite your instructions, add a provider, or change the UI. You get the change without editing code by hand. The installer also drops the bundled `customize-harness` skill into `~/.config/agent-run/skills/`, so you can just ask: *“use the customize-harness skill to add a provider for my local vLLM server.”*
 
 ## Configuration
 
@@ -213,7 +214,9 @@ agent_run/
   lineedit.py            raw-mode line editor with inline menus
   config.py              ~/.run/config (TOML) loading and template
   ui.py                  Rich consoles, logo, palette, live previews
-install.sh               per-user installer with shell rc setup
+skills/
+  customize-harness/     bundled skill for AI-driven self-customisation
+install.sh               per-user installer with shell rc and skill setup
 ```
 
 ## License
