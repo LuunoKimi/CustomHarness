@@ -1,6 +1,6 @@
-# agent-run
+# CustomHarness
 
-A Rich-powered terminal coding agent with streaming output, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
+**CustomHarness** (`agent-run`) is a fully user-customisable, Rich-powered terminal coding agent with streaming output, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
 
 ## Requirements
 
@@ -12,8 +12,8 @@ Works on Linux, macOS, and Termux/Android. Pure standard library otherwise (no b
 ## Installation
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/agent-run.git
-cd agent-run
+git clone https://github.com/LunoKimi/CustomHarness.git
+cd CustomHarness
 ./install.sh
 ```
 
@@ -28,7 +28,7 @@ Reload your shell, then remove the clone:
 ```bash
 source ~/.bashrc      # or: source ~/.zshrc
 cd ..
-rm -rf agent-run
+rm -rf CustomHarness
 ```
 
 Or let the installer remove the clone itself:
@@ -155,6 +155,16 @@ capabilities = ["tools", "thinking"]
 description = "custom model entry"
 ```
 
+## Make it yours
+
+CustomHarness is built to be reshaped. Every meaningful part of the agent is plain files you control:
+
+- **Providers and models** — edit `~/.run/config` to set endpoints, keys, custom `[providers.<name>]` APIs, model aliases, context lengths, and capabilities. Use any OpenAI-compatible or Anthropic-compatible endpoint.
+- **Skills** — drop a `SKILL.md` in `skills/`, `.run/skills/`, `~/.run/skills/`, or `~/.config/agent-run/skills/`. The agent discovers it and loads it with the `skill` tool when a task matches.
+- **Instructions** — add standing instructions with `/system <text>` or `agent-run -s "..."`; switch approval behaviour with `/mode ask|auto|read-only`.
+- **Generation and UI** — tune `/options`, `/think`, and `/mode`; tweak the palette, logo, commands, or tools directly in the Python source.
+- **Use AI to customise it** — because CustomHarness is a coding agent, you can point it at its own files (`agent-run --cwd ~`) and ask it to write a skill, rewrite your instructions, add a provider, or change the UI. You get the change without editing code by hand.
+
 ## Configuration
 
 - Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
@@ -173,8 +183,8 @@ Global environment overrides:
 From a clone of the repository:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/agent-run.git
-cd agent-run
+git clone https://github.com/LunoKimi/CustomHarness.git
+cd CustomHarness
 ./install.sh --uninstall
 ```
 
