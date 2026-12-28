@@ -184,7 +184,7 @@ description = "custom model entry"
 
 CustomHarness is built to be reshaped. Every meaningful part of the agent is plain files you control:
 
-- **Command name and banner** — run `<command> --customize` (or `-c`) to prompt for a new command name and startup banner, or pass flags directly: `kaliAgent -c --name novaAgent --banner "NOVA AGENT"`. Renaming rewrites the launcher and updates the managed shell rc alias. Values live in `~/.config/agent-run/brand.json`; you can also edit that file by hand.
+- **Command name and banner** — run `<command> --customize` (or `-c`) to prompt for a new command name and startup banner, or pass flags directly: `kaliAgent -c --name novaAgent --banner "NOVA AGENT"`. Renaming rewrites the launcher and updates the managed shell rc alias. Built-in Python data type names such as `int`, `str`, and `list` are rejected as command names. Values live in `~/.config/agent-run/brand.json`; you can also edit that file by hand.
 - **Providers and models** — edit `~/.run/config` to set endpoints, keys, custom `[providers.<name>]` APIs, model aliases, context lengths, and capabilities. Use any OpenAI-compatible or Anthropic-compatible endpoint.
 - **Skills** — drop a `SKILL.md` in `skills/`, `.run/skills/`, `~/.run/skills/`, or `~/.config/agent-run/skills/`. The agent discovers it and loads it with the `skill` tool when a task matches.
 - **Instructions** — add standing instructions with `/system <text>` or `agent-run -s "..."`; switch approval behaviour with `/mode ask|auto|read-only`.

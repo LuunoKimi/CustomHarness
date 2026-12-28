@@ -27,6 +27,31 @@ MAX_NAME_LEN = 32
 MAX_BANNER_LEN = 16
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Built-in Python data type names are not allowed as command names.
+_RESERVED_TYPE_NAMES = frozenset(
+    {
+        "NoneType",
+        "bool",
+        "bytearray",
+        "bytes",
+        "complex",
+        "dict",
+        "ellipsis",
+        "float",
+        "frozenset",
+        "int",
+        "list",
+        "memoryview",
+        "notimplemented",
+        "object",
+        "range",
+        "set",
+        "slice",
+        "str",
+        "tuple",
+        "type",
+    }
+)
 _BANNER_ALLOWED = re.compile(r"[^A-Z0-9 ._!?-]")
 LAUNCHER_MARKER = "agent-run launcher"
 RC_START = "# >>> agent-run >>>"
@@ -71,6 +96,8 @@ def validate_name(raw: str) -> str | None:
         return "command name cannot be '.' or '..'"
     if not _NAME_RE.match(name):
         return "use letters, digits, '.', '_' or '-' (it must start with a letter or digit)"
+    if name in _RESERVED_TYPE_NAMES:
+        return f"'{name}' is a built-in Python data type; choose another command name"
     return None
 
 
