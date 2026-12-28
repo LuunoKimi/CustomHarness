@@ -28,6 +28,8 @@ from rich.table import Table
 from rich.text import Text
 
 from .agent import Agent
+from .auth import AuthStore
+from .dialog import prompt_text, select_item
 from .lineedit import MenuEntry, edit_line, editor_available
 from .tools import SKIP_DIRS
 from .providers import (
@@ -327,9 +329,13 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         (
             "Connection",
             "/connect [provider] [model]",
-            "connect to a provider (alias: /login); options: --base-url URL",
+            "open the provider/key picker (alias: /login) or connect directly with options",
         ),
-        ("Connection", "/logout", "disconnect from the current provider and drop the session key"),
+        (
+            "Connection",
+            "/logout",
+            "open the disconnect/credentials UI (alias: /disconnect) and drop the session key",
+        ),
         (
             "Model",
             "/models",
@@ -350,7 +356,7 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         (
             "Session",
             "/history [list|tmp|notmp|saved|load|delete|save]",
-            "browse/load/delete saved chats · tmp uses /tmp and vanishes on exit · shortcuts: /tmp, /notmp",
+            "open the session picker (Enter loads, Ctrl+D twice deletes) · tmp uses /tmp · shortcuts: /tmp, /notmp",
         ),
         ("Session", "/update", "fetch the latest version from GitHub and update this install"),
         ("Session", "/save [path]", "save the conversation to JSON"),
@@ -465,11 +471,17 @@ def connect_agent(
         )
         return False
     name = spec.name
+    auth_store = AuthStore()
+    saved_cred = auth_store.get(name)
     cfg = agent.provider_configs.get(name, {})
     eff_base = base_url if base_url is not None else cfg.get("base_url")
+    if eff_base is None and saved_cred is not None and saved_cred.base_url:
+        eff_base = saved_cred.base_url
     if eff_base is None:
         eff_base = agent.config.base_url(name)
     eff_key = api_key if api_key is not None else cfg.get("api_key")
+    if eff_key is None and saved_cred is not None and saved_cred.api_key:
+        eff_key = saved_cred.api_key
     if eff_key is None:
         eff_key = agent.config.api_key(name)
     try:
@@ -486,13 +498,27 @@ def connect_agent(
         ui.print_error(str(exc))
         return False
 
+    entered_key = False
     if provider.requires_api_key and not provider.api_key:
         key_hint = provider.env_key or f"api_key in [providers.{name}]"
         if sys.stdin.isatty():
             try:
-                entered = getpass.getpass(
-                    f"{provider.label} API key (blank to cancel): "
-                ).strip()
+                if editor_available():
+                    entered = (
+                        prompt_text(
+                            ui,
+                            "connect",
+                            f"API key for {provider.label}",
+                            mask=True,
+                            required=True,
+                            hint=f"paste the key here (or set {key_hint})",
+                        )
+                        or ""
+                    )
+                else:
+                    entered = getpass.getpass(
+                        f"{provider.label} API key (blank to cancel): "
+                    ).strip()
             except (EOFError, KeyboardInterrupt):
                 ui.console.print()
                 ui.print_error("connection cancelled")
@@ -504,6 +530,7 @@ def connect_agent(
                 return False
             provider.api_key = entered
             eff_key = entered
+            entered_key = True
         else:
             ui.print_error(
                 f"no API key for {provider.label} — set {key_hint} or pass --api-key"
@@ -567,6 +594,11 @@ def connect_agent(
     agent.set_provider(provider)
     agent.models_cache = models or None
     agent.provider_configs[name] = {"base_url": eff_base, "api_key": eff_key or None}
+    if entered_key and eff_key:
+        try:
+            auth_store.update(name, api_key=eff_key)
+        except OSError:
+            pass
 
     if candidate:
         entry = next((m for m in models if m.name == candidate), None)
@@ -601,10 +633,221 @@ def connect_agent(
     return True
 
 
+def _provider_entries(agent: Agent, creds: AuthStore) -> list[MenuEntry]:
+    entries: list[MenuEntry] = []
+    for name in provider_names(agent.config):
+        spec = provider_spec(name, agent.config)
+        if spec is None:
+            continue
+        cred = creds.get(name)
+        bits: list[str] = []
+        if agent.provider is not None and agent.provider.name == name:
+            bits.append("connected")
+        if cred is not None and cred.api_key:
+            bits.append(f"key {cred.masked_key()}")
+        endpoint = (
+            (cred.base_url if cred is not None else "")
+            or agent.config.base_url(name)
+            or spec.resolve_base()
+            or spec.default_base
+        )
+        if endpoint:
+            bits.append(endpoint)
+        if spec.local:
+            bits.append("local")
+        elif spec.requires_api_key and not (
+            (cred is not None and cred.api_key)
+            or agent.config.api_key(name)
+            or spec.resolve_api_key()
+        ):
+            bits.append("api key needed")
+        entries.append(
+            MenuEntry(label=spec.label, description=" · ".join(bits), value=name)
+        )
+    return entries
+
+
+def _interactive_connect(agent: Agent) -> None:
+    ui = agent.ui
+    creds = AuthStore()
+
+    def entries() -> list[MenuEntry]:
+        return _provider_entries(agent, creds)
+
+    def delete_credential(entry: MenuEntry) -> str | None:
+        if creds.get(entry.value) is None:
+            return None
+        creds.delete(entry.value)
+        return f"Deleted saved credential for {entry.label}"
+
+    provider_name = select_item(
+        ui,
+        "connect · select provider",
+        entries(),
+        on_delete=delete_credential,
+        reload=entries,
+    )
+    if provider_name is None:
+        ui.note("connection cancelled")
+        return
+    spec = provider_spec(provider_name, agent.config)
+    if spec is None:
+        ui.print_error(f"unknown provider {provider_name!r}")
+        return
+
+    cred = creds.get(provider_name)
+    session_cfg = agent.provider_configs.get(provider_name, {})
+    default_base = (
+        (session_cfg.get("base_url") if isinstance(session_cfg, dict) else None)
+        or (cred.base_url if cred is not None else "")
+        or agent.config.base_url(provider_name)
+        or spec.resolve_base()
+        or spec.default_base
+        or ""
+    )
+    chosen_base = default_base
+    if provider_name == "custom" or not default_base:
+        entered_base = prompt_text(
+            ui,
+            "connect",
+            f"Base URL for {spec.label}",
+            value=default_base,
+            required=not bool(default_base),
+            hint="e.g. http://127.0.0.1:8000/v1 or https://api.example.com/v1",
+            validate=lambda value: (
+                None
+                if not value or value.startswith(("http://", "https://"))
+                else "URL should start with http:// or https://"
+            ),
+        )
+        if entered_base is None:
+            ui.note("connection cancelled")
+            return
+        chosen_base = entered_base.strip() or default_base
+
+    saved_key = cred.api_key if cred is not None else ""
+    config_key = agent.config.api_key(provider_name) or ""
+    env_key = spec.resolve_api_key() or ""
+    ask_key = (
+        spec.requires_api_key
+        or provider_name == "custom"
+        or bool(saved_key)
+        or bool(session_cfg.get("api_key") if isinstance(session_cfg, dict) else "")
+    )
+    used_key: str | None = None
+    entered_key = False
+    if ask_key:
+        hint_bits: list[str] = []
+        if saved_key:
+            hint_bits.append(
+                f"saved key {cred.masked_key()} — Enter keeps it, paste to replace"
+            )
+        elif config_key:
+            hint_bits.append("config key will be used if left blank")
+        elif env_key:
+            hint_bits.append("environment key will be used if left blank")
+        elif spec.requires_api_key:
+            hint_bits.append("paste your API key to store it locally")
+        else:
+            hint_bits.append("optional — Enter skips")
+        entered = prompt_text(
+            ui,
+            f"connect · {spec.label}",
+            "API key",
+            mask=True,
+            required=spec.requires_api_key
+            and not bool(saved_key)
+            and not bool(config_key)
+            and not bool(env_key),
+            hint=" · ".join(hint_bits),
+        )
+        if entered is None:
+            ui.note("connection cancelled")
+            return
+        if entered:
+            used_key = entered
+            entered_key = True
+        elif saved_key:
+            used_key = saved_key
+        elif session_cfg.get("api_key"):
+            used_key = str(session_cfg.get("api_key"))
+    elif saved_key:
+        used_key = saved_key
+
+    connected = connect_agent(
+        agent,
+        provider_name,
+        base_url=chosen_base or None,
+        api_key=used_key,
+        quiet=False,
+    )
+    if not connected:
+        return
+
+    try:
+        saved_base = cred.base_url if cred is not None else ""
+        if entered_key and used_key:
+            creds.update(
+                provider_name,
+                api_key=used_key,
+                base_url=(
+                    chosen_base
+                    if chosen_base and chosen_base != saved_base
+                    else None
+                ),
+            )
+            updated = creds.get(provider_name)
+            ui.note(
+                f"saved credential: {spec.label} "
+                f"({updated.masked_key() if updated is not None else 'saved'})"
+            )
+        elif chosen_base and chosen_base != saved_base and (
+            provider_name == "custom" or chosen_base != default_base
+        ):
+            creds.update(provider_name, base_url=chosen_base)
+    except OSError as exc:
+        ui.warn(f"could not save credential: {exc}")
+
+    if agent.provider is not None and not agent.model and agent.models_cache:
+        model_entries: list[MenuEntry] = []
+        for model in agent.models_cache:
+            bits: list[str] = []
+            if model.alias:
+                bits.append(f"alias {model.alias}")
+            meta = model.meta_line()
+            if meta:
+                bits.append(meta)
+            if model.context_length:
+                bits.append(f"{short_count(model.context_length)} ctx")
+            if model.capabilities:
+                bits.append(", ".join(model.capabilities))
+            if model.description:
+                bits.append(model.description)
+            model_entries.append(
+                MenuEntry(
+                    label=model.label or model.name,
+                    description=" · ".join(bits),
+                    value=model.name,
+                )
+            )
+        picked = select_item(
+            ui,
+            f"connect · choose model for {spec.label}",
+            model_entries,
+        )
+        if picked is not None:
+            _set_model_for_provider(agent, provider_name, picked)
+        else:
+            ui.note("no model selected — pick one later with /model")
+
+
 def cmd_connect(agent: Agent, arg: str) -> None:
     ui = agent.ui
     text = arg.strip()
     if not text:
+        if ui.live_enabled and editor_available():
+            _interactive_connect(agent)
+            return
         if agent.provider is not None:
             ui.note(
                 f"connected to {agent.provider.label} ({agent.provider.base_url}) — "
@@ -694,7 +937,7 @@ def cmd_connect(agent: Agent, arg: str) -> None:
     connect_agent(agent, provider_name, model, base_url=base_url)
 
 
-def cmd_logout(agent: Agent, _arg: str) -> None:
+def _disconnect_current(agent: Agent) -> None:
     ui = agent.ui
     if agent.provider is None:
         ui.note("not connected")
@@ -707,6 +950,103 @@ def cmd_logout(agent: Agent, _arg: str) -> None:
     if model:
         ui.note(f"detached model: {model}")
     ui.note("use /connect (or /login) to connect to a provider")
+
+
+def _interactive_logout(agent: Agent) -> None:
+    ui = agent.ui
+    creds = AuthStore()
+
+    def entries() -> list[MenuEntry]:
+        out: list[MenuEntry] = []
+        if agent.provider is not None:
+            bits = ["connected", agent.provider.base_url]
+            if agent.model:
+                bits.append(f"model {agent.model}")
+            out.append(
+                MenuEntry(
+                    label=f"Disconnect {agent.provider.label}",
+                    description=" · ".join(bits),
+                    value="__current__",
+                )
+            )
+        for cred in creds.list():
+            spec = provider_spec(cred.provider, agent.config)
+            label = spec.label if spec is not None else cred.provider
+            bits = [cred.provider]
+            if cred.api_key:
+                bits.append(f"key {cred.masked_key()}")
+            base = (
+                cred.base_url
+                or (spec.resolve_base() if spec is not None else "")
+                or (spec.default_base if spec is not None else "")
+            )
+            if base:
+                bits.append(base)
+            if agent.provider is not None and agent.provider.name == cred.provider:
+                bits.insert(0, "connected")
+            out.append(
+                MenuEntry(
+                    label=label,
+                    description=" · ".join(bits),
+                    value=f"cred:{cred.provider}",
+                )
+            )
+        return out
+
+    def delete_entry(entry: MenuEntry) -> str | None:
+        if entry.value == "__current__":
+            if agent.provider is None:
+                return None
+            provider_name = agent.provider.name
+            label = agent.provider.label
+        else:
+            provider_name = entry.value.split(":", 1)[1]
+            spec = provider_spec(provider_name, agent.config)
+            label = spec.label if spec is not None else provider_name
+        if not creds.delete(provider_name):
+            return None
+        if agent.provider is not None and agent.provider.name == provider_name:
+            endpoint = agent.provider.base_url
+            agent.disconnect()
+            return (
+                f"Deleted saved key for {label} and logged out of {label} ({endpoint})"
+            )
+        return f"Deleted saved credential for {label}"
+
+    if not entries():
+        ui.note("no active connection or saved credentials — use /connect")
+        return
+    chosen = select_item(
+        ui,
+        "logout · select connection or saved credential",
+        entries(),
+        on_delete=delete_entry,
+        reload=entries,
+    )
+    if chosen is None:
+        ui.note("cancelled")
+        return
+    if chosen == "__current__":
+        _disconnect_current(agent)
+        return
+    provider_name = chosen.split(":", 1)[1]
+    if agent.provider is not None and agent.provider.name == provider_name:
+        _disconnect_current(agent)
+        ui.note("saved credential kept — Ctrl+D twice in /logout to delete it")
+        return
+    spec = provider_spec(provider_name, agent.config)
+    label = spec.label if spec is not None else provider_name
+    ui.note(
+        f"not connected to {label} — Ctrl+D twice on it to delete the saved credential"
+    )
+
+
+def cmd_logout(agent: Agent, _arg: str) -> None:
+    ui = agent.ui
+    if ui.live_enabled and editor_available():
+        _interactive_logout(agent)
+        return
+    _disconnect_current(agent)
 
 
 def cmd_models(agent: Agent, _arg: str) -> None:
@@ -1126,11 +1466,83 @@ def _format_history_time(value: str) -> str:
     return dt.strftime("%Y-%m-%d %H:%M")
 
 
+def _interactive_history(agent: Agent, store: Any) -> None:
+    ui = agent.ui
+    records_by_id: dict[str, Any] = {}
+
+    def entries() -> list[MenuEntry]:
+        nonlocal records_by_id
+        records = store.list_sessions()
+        records_by_id = {record.id: record for record in records}
+        out: list[MenuEntry] = []
+        for record in records:
+            bits = [
+                record.id,
+                f"{record.message_count} msgs",
+                _format_history_time(record.updated_at),
+            ]
+            if record.model:
+                bits.append(record.model)
+            if record.provider:
+                bits.append(record.provider)
+            if record.temporary:
+                bits.append("tmp")
+            if record.id == store.active_id:
+                bits.insert(0, "current")
+            out.append(
+                MenuEntry(
+                    label=record.title or "Untitled",
+                    description=" · ".join(bits),
+                    value=record.id,
+                )
+            )
+        return out
+
+    def delete_entry(entry: MenuEntry) -> str | None:
+        record = records_by_id.get(entry.value)
+        title = record.title if record is not None else entry.label
+        try:
+            store.delete(entry.value)
+        except (ValueError, OSError) as exc:
+            return f"Could not delete session: {exc}"
+        return f"Deleted session {entry.value} — {title}"
+
+    if not store.list_sessions():
+        ui.note(
+            "no saved conversations yet — send a message to start one, "
+            "or use /history tmp (or /tmp) for an ephemeral chat"
+        )
+        return
+    chosen = select_item(
+        ui,
+        "history · select a session",
+        entries(),
+        on_delete=delete_entry,
+        reload=entries,
+    )
+    if chosen is None:
+        ui.note("history closed")
+        return
+    try:
+        record, note = store.load_into(agent, chosen)
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        ui.print_error(str(exc))
+        return
+    agent.last_reply_block = None
+    ui.ok(
+        f"loaded {record.id} — {len(agent.messages)} messages"
+        f" from {record.path}{note}"
+    )
+
+
 def cmd_history(agent: Agent, arg: str) -> None:
     ui = agent.ui
     store = agent.get_history_store()
     text = arg.strip()
     lower = text.lower()
+    if not text and ui.live_enabled and editor_available():
+        _interactive_history(agent, store)
+        return
     if not text or lower in ("list", "ls"):
         records = store.list_sessions()
         mode = (
@@ -1611,6 +2023,7 @@ def _pull_plain(agent: Agent, name: str) -> None:
 
 _ALIASES = {
     "/login": "/connect",
+    "/disconnect": "/logout",
     "/reset": "/clear",
     "/regenerate": "/retry",
     "/set": "/options",
@@ -1654,9 +2067,10 @@ _COMPLETION_COMMANDS = sorted(set(_COMMANDS) | set(_ALIASES) | {"/exit"})
 
 _MENU_ITEMS: list[tuple[str, str]] = [
     ("/help", "show all commands"),
-    ("/connect", "connect or switch provider (alias /login)"),
+    ("/connect", "provider/key picker (alias /login)"),
     ("/login", "alias for /connect"),
-    ("/logout", "disconnect and drop the session key"),
+    ("/logout", "disconnect / manage saved credentials"),
+    ("/disconnect", "alias for /logout"),
     ("/models", "list models from the connected provider"),
     ("/model", "show or switch the active model"),
     ("/provider", "show providers, or switch to one"),
@@ -1672,7 +2086,7 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/think", "request and display model thinking"),
     ("/options", "show or set generation options"),
     ("/stats", "show session and last-round stats"),
-    ("/history", "browse saved chats, or /history tmp for an ephemeral chat"),
+    ("/history", "session picker: Enter loads, Ctrl+D twice deletes"),
     ("/tmp", "start a tmp chat session (not saved)"),
     ("/notmp", "disable tmp mode and save to history"),
     ("/update", "fetch the latest version from GitHub and update"),
@@ -2106,6 +2520,8 @@ def repl(agent: Agent, interactive: bool) -> bool:
 
     def status_items() -> list[tuple[str, str, str | None]]:
         return prompt_status_items(agent)
+
+    ui.dock_status_items = status_items
 
     def notifier() -> list[Any]:
         notes = agent.collect_job_notifications()

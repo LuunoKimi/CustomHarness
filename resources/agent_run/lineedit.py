@@ -36,7 +36,10 @@ from typing import Any, Callable, Sequence
 from rich.cells import cell_len
 from rich.color import Color, ColorSystem
 
+from . import __version__ as _PACKAGE_VERSION
 from .ui import ACCENT, GUTTER, MUTED, VIOLET, UI
+
+DEFAULT_VERSION_LABEL = f"V{_PACKAGE_VERSION}"
 
 try:  # POSIX only
     import termios
@@ -525,6 +528,55 @@ RESET = "\x1b[0m"
 REVERSE = "\x1b[7m"
 
 
+def render_status_line(
+    ui: UI,
+    items: Sequence[tuple[Any, ...]] | None,
+    width: int,
+    version_label: str = DEFAULT_VERSION_LABEL,
+) -> str:
+    """Render the prompt footer: model/usage/context/tokens plus version badge."""
+    muted = _color_code(MUTED, ui)
+    accent = _color_code(ACCENT, ui, bold=True)
+    version_code = _color_code(VIOLET, ui, bold=True)
+    entries = list(items or [])
+    right = version_label
+    right_w = cell_len(right)
+
+    pieces: list[tuple[str, str]] = [("  ", "")]
+    for index, item in enumerate(entries):
+        if len(item) < 2:
+            continue
+        label = str(item[0])
+        value = str(item[1])
+        color = item[2] if len(item) > 2 else None
+        if index:
+            pieces.append(("  ·  ", muted))
+        pieces.append((label + " ", muted))
+        if color:
+            value_code = _color_code(str(color), ui, bold=True)
+        else:
+            value_code = accent
+        pieces.append((value, value_code))
+
+    avail = max(0, width - right_w - 1)
+    parts: list[str] = []
+    used = 0
+    for text, code in pieces:
+        if used >= avail:
+            break
+        remaining = avail - used
+        if cell_len(text) > remaining:
+            text = _truncate(text, remaining)
+        used += cell_len(text)
+        if code:
+            parts.append(code + text + RESET)
+        else:
+            parts.append(text)
+    gap = max(1, width - used - right_w)
+    version = version_code + right + RESET if version_code else right
+    return "".join(parts) + " " * gap + version
+
+
 # --------------------------------------------------------------------------- #
 # Line editor
 # --------------------------------------------------------------------------- #
@@ -539,7 +591,7 @@ class _Editor:
         completer: Callable[[str], list[tuple[str, str]]] | None,
         history: list[str],
         status_items: Callable[[], Sequence[tuple[Any, ...]]] | None = None,
-        version_label: str = "V1.5",
+        version_label: str = DEFAULT_VERSION_LABEL,
         thinking_region: Callable[[], tuple[int, int | None, int | None] | None] | None = None,
         thinking_toggle: Callable[[], bool] | None = None,
         notifier: Callable[[], Sequence[Any]] | None = None,
@@ -984,44 +1036,7 @@ class _Editor:
                 items = list(self.status_items())
             except Exception:
                 items = []
-        right = self.version_label
-        right_w = cell_len(right)
-
-        pieces: list[tuple[str, str]] = [("  ", "")]
-        for index, item in enumerate(items):
-            if len(item) < 2:
-                continue
-            label = str(item[0])
-            value = str(item[1])
-            color = item[2] if len(item) > 2 else None
-            if index:
-                pieces.append(("  ·  ", self._muted))
-            pieces.append((label + " ", self._muted))
-            if color:
-                value_code = _color_code(str(color), self.ui, bold=True)
-            else:
-                value_code = self._accent
-            pieces.append((value, value_code))
-
-        avail = max(0, width - right_w - 1)
-        parts: list[str] = []
-        used = 0
-        for text, code in pieces:
-            if used >= avail:
-                break
-            remaining = avail - used
-            if cell_len(text) > remaining:
-                text = _truncate(text, remaining)
-            used += cell_len(text)
-            if code:
-                parts.append(code + text + RESET)
-            else:
-                parts.append(text)
-        gap = max(1, width - used - right_w)
-        version = (
-            self._version_code + right + RESET if self._version_code else right
-        )
-        return "".join(parts) + " " * gap + version
+        return render_status_line(self.ui, items, width, self.version_label)
 
     def _update_thinking_hit(self, height: int) -> None:
         self._thinking_hit = None
@@ -1349,7 +1364,7 @@ def edit_line(
     completer: Callable[[str], list[tuple[str, str]]] | None = None,
     history: list[str] | None = None,
     status_items: Callable[[], Sequence[tuple[Any, ...]]] | None = None,
-    version_label: str = "V1.5",
+    version_label: str = DEFAULT_VERSION_LABEL,
     thinking_region: Callable[[], tuple[int, int | None, int | None] | None] | None = None,
     thinking_toggle: Callable[[], bool] | None = None,
     notifier: Callable[[], Sequence[Any]] | None = None,

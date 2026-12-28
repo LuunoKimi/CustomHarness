@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .config import Config
+from .dock import prompt_dock
 from .history import SessionHistory
 from .jobs import JobManager
 from .lineedit import BackgroundKeyWatcher
@@ -713,24 +715,26 @@ class Agent:
                 self.ui.print_error("no model selected — use /model <name> first")
             return
         self.last_step_count = 0
-        for step in range(1, self.max_steps + 1):
-            notes = self.collect_job_notifications()
-            if notes and not self.silent:
-                self.ui.console.print()
-                for note in notes:
-                    self.ui.console.print(note)
-            turn = self._stream_assistant()
-            if turn.error is not None or turn.interrupted:
-                return
-            if not turn.tool_calls:
-                return
-            self.last_step_count = step
-            for call in turn.tool_calls:
-                self._execute_tool(call)
-        if not self.silent:
-            self.ui.warn(
-                f"stopped after {self.max_steps} tool steps — send another message to continue"
-            )
+        dock_ctx = nullcontext() if self.silent else prompt_dock(self.ui)
+        with dock_ctx:
+            for step in range(1, self.max_steps + 1):
+                notes = self.collect_job_notifications()
+                if notes and not self.silent:
+                    self.ui.console.print()
+                    for note in notes:
+                        self.ui.console.print(note)
+                turn = self._stream_assistant()
+                if turn.error is not None or turn.interrupted:
+                    return
+                if not turn.tool_calls:
+                    return
+                self.last_step_count = step
+                for call in turn.tool_calls:
+                    self._execute_tool(call)
+            if not self.silent:
+                self.ui.warn(
+                    f"stopped after {self.max_steps} tool steps — send another message to continue"
+                )
 
     def _stream_assistant(self) -> AssistantTurn:
         ui = self.ui
@@ -772,7 +776,14 @@ class Agent:
                 and self.model_info.supports_thinking
             )
             label = "Thinking" if thinking_model else "Working"
-            preview = StreamPreview(ui.console, header, started, show_thinking, label)
+            preview = StreamPreview(
+                ui.console,
+                header,
+                started,
+                show_thinking,
+                label,
+                reserved_rows=getattr(ui, "reserved_rows", 0),
+            )
             live = Live(
                 get_renderable=preview.render,
                 console=ui.console,

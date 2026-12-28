@@ -112,13 +112,23 @@ Inside the agent:
 
 While the model thinks, the header shows an animated spinner and elapsed time; `Ctrl+T` expands or collapses the last thinking block, keeping the answer in its own section below. Mouse-wheel scrolling works normally when no inline menu is open, including after resizing the terminal.
 
+While a response is running, the prompt box stays docked at the bottom of the terminal; streaming thinking, output, tool calls, and the final reply scroll above it in a reserved scroll region. The box returns to editable input as soon as the response finishes.
+
+## Interactive connect UI
+
+- `/connect` or `/login` (with no arguments) opens a compact searchable provider picker. Use ↑/↓ and Enter (or type to filter), pick a provider, edit the base URL when needed (custom endpoints), and paste an API key into the masked input. Keys are stored in `~/.customharness/auth.json` (mode 600), and a model picker opens if the provider lists several models.
+- `/logout` or `/disconnect` opens the connection/credentials picker. Selecting the active connection or a saved credential disconnects it; **Ctrl+D twice** on an entry permanently deletes its saved credential (and logs out if it is active).
+- In `/connect`, **Ctrl+D twice** on a provider in the picker deletes its saved credential without connecting.
+- All pickers support Esc/Ctrl+C to cancel, type-to-filter, and bracketed paste. Existing argument forms like `/connect openai gpt-4o` still work.
+
 ## Sessions and history
 
-Conversations are saved automatically after each turn to `~/.customharness/history/` (readable JSON snapshots). Use `/history` to manage them:
+Conversations are saved automatically after each turn to `~/.customharness/history/` (readable JSON snapshots). In a terminal, `/history` opens a session picker where Enter loads the highlighted session and **Ctrl+D twice** deletes it. `/history list` prints the table instead:
 
 | Command | What it does |
 | --- | --- |
-| `/history` or `/history list` | Show storage mode, the current session, and saved conversations |
+| `/history` | Open the session picker (Enter loads, Ctrl+D twice deletes) |
+| `/history list` | Show storage mode, the current session, and saved conversations |
 | `/history load <id or #>` | Resume a saved conversation from the list (prefixes work) |
 | `/history delete <id or #>` | Delete a saved conversation |
 | `/history save [title]` | Save the current conversation immediately, with an optional title |
@@ -223,6 +233,7 @@ CustomHarness is built to be reshaped. Every meaningful part of the agent is pla
 
 - Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
 - Brand: `~/.config/agent-run/brand.json` holds the installed command name, startup banner header, and the shell rc file that carries the managed alias block. Change it with `<command> --customize` or edit the JSON directly.
+- Auth credentials: `~/.customharness/auth.json` (mode 600) stores API keys pasted through the `/connect` UI; override with `CUSTOMHARNESS_AUTH_FILE` or `CUSTOMHARNESS_HOME`.
 - Input history: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
 - Conversation history: `~/.customharness/history/` auto-saves interactive chats; tmp sessions live in `/tmp/customharness/history/` and are deleted on exit. Override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`.
 - Skills: `skills/<name>/SKILL.md`, `.run/skills/<name>/SKILL.md`, `.opencode/skills/` in the workspace, or `~/.run/skills/<name>/SKILL.md`.
@@ -236,6 +247,7 @@ Global environment overrides:
 - `CUSTOMHARNESS_HOME` — base directory for CustomHarness data (default `~/.customharness`)
 - `CUSTOMHARNESS_REPO_URL` — GitHub repository used by `/update` (default `https://github.com/LuunoKimi/CustomHarness`)
 - `CUSTOMHARNESS_BRANCH` — branch fetched by `/update` (default `main`)
+- `CUSTOMHARNESS_AUTH_FILE` — credential store path (default `~/.customharness/auth.json`)
 - `NO_COLOR` — disable colored output
 
 ## Uninstall
@@ -269,6 +281,9 @@ resources/
     brand.py             command name, banner header, launcher/rc management, --customize
     agent.py             coding-agent loop, tools, approvals, autosave hooks
     history.py           conversation snapshots, /history list/load/delete, /tmp sessions
+    auth.py              ~/.customharness/auth.json credential store for the connect UI
+    dialog.py            inline searchable picker and masked input panels (Ctrl+D twice delete)
+    dock.py              persistent bottom prompt dock while a response is streaming
     updater.py           GitHub archive fetch, backup, and in-place runtime update
     providers.py         Ollama, Anthropic, and OpenAI-compatible providers
     tools.py             file, search, shell, job, web, ask, subagent, skill tools

@@ -65,6 +65,9 @@ class UI:
             self.console.is_terminal and not self.console.is_dumb_terminal
         )
         self.use_color = self.console.color_system is not None and self.console.is_terminal
+        # Rows reserved at the bottom by the persistent prompt dock while a
+        # response is streaming; live previews must stay above this region.
+        self.reserved_rows = 0
 
     # -- output helpers --------------------------------------------------- #
 
@@ -472,12 +475,14 @@ class StreamPreview:
         started: float,
         show_thinking: bool,
         label: str,
+        reserved_rows: int = 0,
     ) -> None:
         self.console = console
         self.header = header
         self.started = started
         self.show_thinking = show_thinking
         self.label = label
+        self.reserved_rows = max(0, int(reserved_rows))
         self.thinking_tail = ""
         self.content_tail = ""
         self.thinking_started: float | None = None
@@ -494,10 +499,10 @@ class StreamPreview:
         self.content_tail = (self.content_tail + text)[-2400:]
 
     def render(self) -> RenderableType:
-        height = max(10, self.console.height or 24)
-        # Keep the live area strictly inside the terminal so thinking and
-        # streaming output can never paint over each other or the transcript.
-        max_total = max(6, height - 2)
+        height = max(6, (self.console.height or 24) - self.reserved_rows)
+        # Keep the live area strictly inside the usable scroll region so
+        # thinking, output, and the persistent prompt dock never overlap.
+        max_total = max(5, height - 2)
         parts: list[RenderableType] = [Text(""), self.header]
         thinking_text = self.thinking_tail.strip() if self.show_thinking else ""
         content_text = self.content_tail.strip()

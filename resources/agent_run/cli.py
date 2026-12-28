@@ -41,9 +41,9 @@ def build_parser() -> argparse.ArgumentParser:
             f"  {name} --customize                          change the command name and banner header\n"
             "\n"
             "inside the agent:\n"
-            "  /connect <provider> [model]   connect or switch provider (alias: /login)\n"
-            "  /logout                       disconnect; /model and /provider switch while connected\n"
-            "  /history                      browse saved chats (/history tmp or /tmp for an ephemeral chat; /notmp disables it)\n"
+            "  /connect [provider] [model]   connect: opens the provider/API-key picker when no args (alias: /login)\n"
+            "  /logout                       disconnect/credentials picker (alias: /disconnect)\n"
+            "  /history                      session picker (Enter loads, Ctrl+D twice deletes; /tmp, /notmp)\n"
             "  /update                       fetch the latest version from GitHub and update this install\n"
             "  /help                         all commands; /exit or Ctrl+D quits\n"
             "\n"
@@ -64,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  GEMINI_API_KEY, DEEPSEEK_API_KEY, GROQ_API_KEY, MISTRAL_API_KEY, ...\n"
             "  CUSTOMHARNESS_HISTORY_DIR  override ~/.customharness/history\n"
             "  CUSTOMHARNESS_REPO_URL     GitHub repo used by /update (default: LuunoKimi/CustomHarness)\n"
+            "  CUSTOMHARNESS_AUTH_FILE    credential store path (default: ~/.customharness/auth.json)\n"
             "  NO_COLOR              disable colored output"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
