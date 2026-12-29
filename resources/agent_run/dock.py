@@ -2,8 +2,9 @@
 
 The dock reserves the bottom four terminal rows with a scroll region (DECSTBM)
 so streaming previews, tool output, and replies scroll above it.  A small raw
-input reader keeps the bottom input box usable: ``!command`` lines run while
-the model is still working, and normal messages are queued for the next turn.
+input reader keeps the bottom input box editable while the model streams and
+while tools run: ``!command`` lines run while the model is still working, and
+normal messages (or slash commands) are queued for the next turn.
 """
 
 from __future__ import annotations
@@ -98,6 +99,7 @@ class PromptDock:
         self._raw_saved: Any = None
         self._raw_fd: int | None = None
         self._paused = False
+        self._background_callback: Any = None
 
         self._orig_stdout: Any = None
         self._orig_stderr: Any = None
@@ -158,8 +160,6 @@ class PromptDock:
             items.append(("command", str(commands), YELLOW))
         if shells:
             items.append(("shell", str(shells), YELLOW))
-        if self._paused:
-            items.append(("input", "paused", MUTED))
         return items
 
     def _input_text(self) -> tuple[str, int]:
@@ -172,17 +172,6 @@ class PromptDock:
         muted_code = _color_code(MUTED, self.ui)
         prompt = (prompt_code + "❯ " + RESET) if prompt_code else "❯ "
         budget = max(4, self.width - 2)
-        if self._paused:
-            if text:
-                shown = _truncate(text, max(1, budget - 1))
-                suffix = "…" if len(text) > len(shown) else ""
-                line = prompt + (muted_code + shown + suffix + RESET if muted_code else shown + suffix)
-            else:
-                placeholder = "tool running…"
-                line = prompt + (
-                    muted_code + placeholder + RESET if muted_code else placeholder
-                )
-            return line
         if not text:
             placeholder = "message, /command or !command…"
             placeholder = _truncate(placeholder, max(0, budget - 2))
@@ -427,6 +416,15 @@ class PromptDock:
                     del self._input_chars[self._input_cursor]
             self._redraw_light()
             return
+        if kind == "ctrl-b":
+            callback = self._background_callback
+            if callable(callback):
+                try:
+                    callback()
+                except Exception:
+                    pass
+                return
+            kind = "left"
         if kind == "left":
             with self._input_lock:
                 self._input_cursor = max(0, self._input_cursor - 1)
@@ -502,21 +500,24 @@ class PromptDock:
             self._redraw_light()
             return
 
+    def set_background_callback(self, callback: Any) -> Any:
+        """Install the Ctrl+B callback used while a foreground command runs."""
+        previous = self._background_callback
+        self._background_callback = callback
+        return previous
+
     def pause_input(self) -> None:
+        """Temporarily release the terminal for an interactive tool prompt."""
         if not self._active or self._paused:
             return
-        self._check_resize()
         self._paused = True
         self._stop_input()
-        self._redraw_light()
 
     def resume_input(self) -> None:
         if not self._active or not self._paused:
             return
         self._paused = False
-        self._check_resize()
         self._start_input()
-        self._redraw_light()
 
     def take_shell_commands(self) -> list[str]:
         with self._input_lock:

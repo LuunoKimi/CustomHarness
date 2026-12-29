@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -814,15 +814,8 @@ class Agent:
                 if not turn.tool_calls:
                     return
                 self.last_step_count = step
-                dock = getattr(self.ui, "dock", None)
-                if dock is not None:
-                    dock.pause_input()
-                try:
-                    for call in turn.tool_calls:
-                        self._execute_tool(call)
-                finally:
-                    if dock is not None:
-                        dock.resume_input()
+                for call in turn.tool_calls:
+                    self._execute_tool(call)
                 self._drain_dock_commands()
                 self._drain_dock_shell_commands()
             if not self.silent:
@@ -1094,6 +1087,20 @@ class Agent:
 
     # -- tools ------------------------------------------------------------- #
 
+    @contextmanager
+    def _suspend_dock_input(self):
+        """Release raw input only for interactive prompts (approval/ask_user)."""
+        dock = getattr(self.ui, "dock", None)
+        pause = getattr(dock, "pause_input", None)
+        resume = getattr(dock, "resume_input", None)
+        if callable(pause):
+            pause()
+        try:
+            yield
+        finally:
+            if callable(resume):
+                resume()
+
     def _approve(self, name: str, arguments: dict[str, Any], summary: str) -> str:
         if name not in MUTATING_TOOLS:
             return "allow"
@@ -1118,29 +1125,30 @@ class Agent:
             question = f"Allow editing {arguments.get('path', '?')}?"
         else:
             question = f"Allow {name}?"
-        ui.console.print(
-            Text.assemble(
-                ("  ? ", f"bold {YELLOW}"),
-                (question, YELLOW),
-                ("  [y]es / [n]o / [a]lways", MUTED),
-            )
-        )
-        while True:
-            try:
-                answer = input(ui.styled_prompt("?", style=f"bold {YELLOW}")).strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                ui.console.print()
-                return "deny"
-            if answer in ("y", "yes"):
-                return "allow"
-            if answer in ("a", "always"):
-                self.always_allowed.add(name)
-                return "allow"
-            if answer in ("", "n", "no"):
-                return "deny"
+        with self._suspend_dock_input():
             ui.console.print(
-                Text.assemble(("  ? ", f"bold {YELLOW}"), ("please answer y, n, or a", MUTED))
+                Text.assemble(
+                    ("  ? ", f"bold {YELLOW}"),
+                    (question, YELLOW),
+                    ("  [y]es / [n]o / [a]lways", MUTED),
+                )
             )
+            while True:
+                try:
+                    answer = input(ui.styled_prompt("?", style=f"bold {YELLOW}")).strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    ui.console.print()
+                    return "deny"
+                if answer in ("y", "yes"):
+                    return "allow"
+                if answer in ("a", "always"):
+                    self.always_allowed.add(name)
+                    return "allow"
+                if answer in ("", "n", "no"):
+                    return "deny"
+                ui.console.print(
+                    Text.assemble(("  ? ", f"bold {YELLOW}"), ("please answer y, n, or a", MUTED))
+                )
 
     def _run_with_spinner(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         ui = self.ui
@@ -1212,31 +1220,46 @@ class Agent:
             return
 
         watcher: BackgroundKeyWatcher | None = None
+        dock_setter = None
+        dock_previous_callback = None
+        dock = getattr(ui, "dock", None)
         foreground_command = (
             name == "run_command"
             and not arguments.get("background")
             and not self.silent
         )
         if foreground_command:
-            try:
-                interactive_tty = bool(sys.stdin.isatty() and sys.stdout.isatty())
-            except Exception:
-                interactive_tty = False
-            if interactive_tty:
+            if dock is not None and callable(
+                getattr(dock, "set_background_callback", None)
+            ):
+                dock_setter = dock.set_background_callback
                 self.tools.background_requested.clear()
-                watcher = BackgroundKeyWatcher(self.tools.request_background)
-                if not watcher.start():
-                    watcher = None
+                dock_previous_callback = dock_setter(self.tools.request_background)
+            else:
+                try:
+                    interactive_tty = bool(sys.stdin.isatty() and sys.stdout.isatty())
+                except Exception:
+                    interactive_tty = False
+                if interactive_tty:
+                    self.tools.background_requested.clear()
+                    watcher = BackgroundKeyWatcher(self.tools.request_background)
+                    if not watcher.start():
+                        watcher = None
 
         started = time.monotonic()
         try:
-            if name == "ask_user" or self.silent:
+            if name == "ask_user":
+                with self._suspend_dock_input():
+                    result = self.tools.execute(name, arguments)
+            elif self.silent:
                 result = self.tools.execute(name, arguments)
             else:
                 result = self._run_with_spinner(name, arguments)
         finally:
             if watcher is not None:
                 watcher.stop()
+            if dock_setter is not None:
+                dock_setter(dock_previous_callback)
         duration = time.monotonic() - started
         self._finish_tool(call, result, duration)
 

@@ -11,8 +11,8 @@ of readline:
 * Tab completes slash commands with arguments, bare workspace paths (for
   example ``run-`` → ``run-agent.py``), and ``@path`` mentions; multiple
   matches open a completion menu;
-* while a foreground tool runs, :class:`BackgroundKeyWatcher` listens for
-  Ctrl+B on the terminal and reports it to the agent (background job);
+* while a foreground tool runs, :class:`BackgroundKeyWatcher` (or the active
+  prompt dock) listens for Ctrl+B and reports it to the agent (background job);
 * ordinary editing keys, history (Up/Down), bracketed paste, and Ctrl+C /
   Ctrl+D behave like a small readline.
 
@@ -87,7 +87,7 @@ _CONTROL_KEYS: dict[int, str] = {
     0x04: "ctrl-d",
     0x01: "home",
     0x05: "end",
-    0x02: "left",
+    0x02: "ctrl-b",
     0x06: "right",
     0x0B: "ctrl-k",
     0x15: "ctrl-u",
@@ -894,7 +894,7 @@ class _Editor:
                 del self.chars[self.cursor]
                 self._on_edit()
             return None
-        if kind == "left":
+        if kind in ("left", "ctrl-b"):
             self.cursor = max(0, self.cursor - 1)
             return None
         if kind == "right":

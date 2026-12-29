@@ -560,7 +560,7 @@ def prompt_text(
                     field.backspace()
                 elif kind == "delete":
                     field.delete()
-                elif kind == "left":
+                elif kind in ("left", "ctrl-b"):
                     field.cursor = max(0, field.cursor - 1)
                 elif kind == "right":
                     field.cursor = min(len(field.chars), field.cursor + 1)
