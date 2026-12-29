@@ -43,6 +43,11 @@ from .providers import (
     resolve_model,
 )
 from .updater import UpdateError, branch_name, perform_update, repo_url
+from .theme import (
+    preference_path,
+    save_theme_preference,
+    theme_list,
+)
 from .ui import (
     ACCENT,
     CYAN,
@@ -61,6 +66,7 @@ from .ui import (
     short_count,
     think_label,
     tool_status_line,
+    user_line,
 )
 
 # --------------------------------------------------------------------------- #
@@ -329,6 +335,11 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         ("Chat", "/undo", "remove the last user turn, including its tool calls"),
         ("Chat", "/retry", "regenerate the last reply (alias: /regenerate)"),
         ("Chat", "/exit", "quit the session (aliases: /quit, /bye)"),
+        (
+            "UI",
+            "/theme [name|list]",
+            "switch the CLI color theme (opens a picker with no argument) or list palettes",
+        ),
         (
             "Connection",
             "/connect [provider] [model]",
@@ -1333,6 +1344,119 @@ def cmd_system(agent: Agent, arg: str) -> None:
     ui.ok("extra instructions set (applies to the whole conversation, including earlier turns)")
 
 
+def _theme_entries() -> list[MenuEntry]:
+    from .theme import ACTIVE_THEME, THEMES
+
+    entries: list[MenuEntry] = []
+    for name, theme in THEMES.items():
+        bits = [name, theme.description]
+        if name == ACTIVE_THEME.name:
+            bits.append("current")
+        entries.append(
+            MenuEntry(
+                label=theme.label,
+                description=" · ".join(bits),
+                value=name,
+            )
+        )
+    return entries
+
+
+def _print_theme_table(agent: Agent) -> None:
+    from .theme import ACTIVE_THEME, THEMES
+
+    ui = agent.ui
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        show_edge=False,
+        padding=(0, 2),
+        header_style=f"bold {MUTED}",
+    )
+    table.add_column("", width=1)
+    table.add_column("name", no_wrap=True)
+    table.add_column("palette", no_wrap=True)
+    table.add_column("description", overflow="fold")
+    table.add_column("editor", style=MUTED, no_wrap=True)
+    for name, theme in THEMES.items():
+        active = name == ACTIVE_THEME.name
+        marker = Text("●", style=f"bold {theme.accent}") if active else Text(" ")
+        swatches = Text()
+        for index, color in enumerate(
+            (theme.accent, theme.violet, theme.cyan, theme.green, theme.yellow, theme.red)
+        ):
+            if index:
+                swatches.append(" ")
+            swatches.append("●", style=color)
+        table.add_row(
+            marker,
+            Text(name, style=f"bold {theme.accent}" if active else TEXT),
+            swatches,
+            Text(theme.description, style=TEXT if active else MUTED),
+            Text(theme.code_theme, style=MUTED),
+        )
+    hint = Text(
+        "use /theme <name> to switch  ·  the choice is saved to "
+        + str(preference_path())
+        + "  ·  override with CUSTOMHARNESS_THEME or --theme",
+        style=MUTED,
+    )
+    ui.console.print(
+        Panel(
+            Group(table, Text(""), hint),
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=f"[bold {ACCENT}]themes[/]",
+            title_align="left",
+            padding=(0, 1),
+        )
+    )
+
+
+def cmd_theme(agent: Agent, arg: str) -> None:
+    from .theme import ACTIVE_THEME, normalize_name
+
+    ui = agent.ui
+    text = arg.strip()
+    if not text:
+        if ui.live_enabled and editor_available():
+            picked = select_item(
+                ui,
+                "theme · select a color palette",
+                _theme_entries(),
+                initial=ACTIVE_THEME.name,
+            )
+            if picked is None:
+                ui.note("theme unchanged")
+                return
+            text = picked
+        else:
+            _print_theme_table(agent)
+            return
+    if text.lower() in ("list", "ls", "show"):
+        _print_theme_table(agent)
+        return
+    if normalize_name(text) == ACTIVE_THEME.name:
+        ui.note(f"theme already active: {ACTIVE_THEME.name} · {ACTIVE_THEME.label}")
+        return
+    try:
+        theme = ui.set_theme(text)
+    except ValueError as exc:
+        ui.print_error(str(exc))
+        return
+    save_theme_preference(theme.name)
+    ui.ok(f"theme: {theme.name} · {theme.label}")
+    ui.note(theme.description)
+    swatches = Text("  ")
+    for index, color in enumerate(
+        (theme.accent, theme.violet, theme.cyan, theme.green, theme.yellow, theme.red)
+    ):
+        if index:
+            swatches.append("  ")
+        swatches.append("●", style=color)
+    swatches.append("  " + theme.name, style=MUTED)
+    ui.console.print(swatches)
+
+
 def cmd_clear(agent: Agent, _arg: str) -> None:
     ui = agent.ui
     agent.clear()
@@ -2119,6 +2243,7 @@ _COMMANDS: dict[str, Callable[[Agent, str], None]] = {
     "/jobs": cmd_jobs,
     "/skills": cmd_skills,
     "/mode": cmd_mode,
+    "/theme": cmd_theme,
     "/pull": cmd_pull,
     "/system": cmd_system,
     "/clear": cmd_clear,
@@ -2158,6 +2283,7 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/jobs", "list and control background jobs"),
     ("/skills", "list or show available skills"),
     ("/mode", "set the approval mode (ask/auto/read-only)"),
+    ("/theme", "switch the CLI color theme or list palettes"),
     ("/system", "show or set extra instructions"),
     ("/think", "request and display model thinking"),
     ("/options", "show or set generation options"),
@@ -2315,6 +2441,15 @@ def completion_candidates(agent: Agent, line: str) -> list[tuple[str, str]]:
         if "@" in token:
             return []
         return _file_completion_candidates(agent, line, token_start, token)
+    if cmd == "/theme":
+        if " " in rest.strip():
+            return []
+        prefix = rest.strip().lower()
+        return [
+            (f"{cmd} {theme.name}", f"{theme.label} — {theme.description}")
+            for theme in theme_list()
+            if theme.name.startswith(prefix)
+        ]
     if cmd == "/model":
         if " " in rest.strip():
             return []
@@ -2476,6 +2611,7 @@ _IMMEDIATE_DOCK_COMMANDS = {
     "/help",
     "/stats",
     "/mode",
+    "/theme",
     "/think",
     "/options",
     "/tools",
@@ -2700,9 +2836,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
             if pending:
                 text = pending.pop(0)
                 agent.last_reply_block = None
-                ui.console.print(
-                    Text.assemble(("❯ ", f"bold {ACCENT}"), (text, ""))
-                )
+                ui.console.print(user_line(text))
             else:
                 buf: list[str] = []
                 eof = False

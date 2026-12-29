@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from typing import Any
@@ -79,7 +80,10 @@ def terminal_size(
 class UI:
     """Owns the Rich consoles and the small set of styled output helpers."""
 
-    def __init__(self, no_color: bool = False) -> None:
+    def __init__(self, no_color: bool = False, theme: str | None = None) -> None:
+        from .theme import apply_theme, load_theme_name
+
+        self.theme = apply_theme(theme if theme is not None else load_theme_name())
         extra: dict[str, Any] = {"color_system": None} if no_color else {}
         # Hide stale COLUMNS/LINES from Rich so every render uses the live
         # terminal size, but keep TERM, COLORTERM and NO_COLOR so Rich detects
@@ -121,6 +125,13 @@ class UI:
         self.dock_status_items = None
         self.run_manual_shell = None
 
+    def set_theme(self, name: str) -> Any:
+        """Switch the active palette and return the selected Theme."""
+        from .theme import apply_theme
+
+        self.theme = apply_theme(name)
+        return self.theme
+
     # -- output helpers --------------------------------------------------- #
 
     def print_error(self, message: str) -> None:
@@ -129,17 +140,38 @@ class UI:
         except Exception:
             pass
         self.err_console.print(
-            Text.assemble(("✗ ", f"bold {RED}"), ("error: ", f"bold {RED}"), (message, ""))
+            Text.assemble(
+                ("✗ ", f"bold {RED}"),
+                ("error", f"bold {RED}"),
+                (" · ", MUTED),
+                (message, TEXT),
+            )
         )
 
     def ok(self, message: str) -> None:
-        self.console.print(Text.assemble(("✓ ", f"bold {GREEN}"), (message, "")))
+        self.console.print(
+            Text.assemble(
+                ("✓ ", f"bold {GREEN}"),
+                ("ok", f"bold {GREEN}"),
+                (" · ", MUTED),
+                (message, TEXT),
+            )
+        )
 
     def warn(self, message: str) -> None:
-        self.console.print(Text.assemble(("! ", f"bold {YELLOW}"), (message, YELLOW)))
+        self.console.print(
+            Text.assemble(
+                ("! ", f"bold {YELLOW}"),
+                ("warn", f"bold {YELLOW}"),
+                (" · ", MUTED),
+                (message, YELLOW),
+            )
+        )
 
     def note(self, message: str) -> None:
-        self.console.print(Text.assemble(("· ", MUTED), (message, MUTED)))
+        self.console.print(
+            Text.assemble(("· ", MUTED), (message, MUTED))
+        )
 
     def styled_prompt(self, glyph: str, style: str | None = None) -> str:
         """Return an ANSI-styled input prompt that readline accounts for."""
@@ -198,11 +230,15 @@ class UI:
                     else:
                         text.append(ch, style=_gradient_color(idx / denom))
                 self.console.print(text)
+        from .theme import ACTIVE_THEME
+
         tag = Text("  ")
         tag.append("◆ ", style=f"bold {VIOLET}")
         tag.append("coding agent platform", style=MUTED)
         tag.append("  ·  ", style=MUTED)
-        tag.append(f"V{__version__}", style=MUTED)
+        tag.append(f"V{__version__}", style=f"bold {ACCENT}")
+        tag.append("  ·  ", style=MUTED)
+        tag.append(f"theme {ACTIVE_THEME.name}", style=MUTED)
         self.console.print(Text(""))
         self.console.print(tag)
 
@@ -296,7 +332,8 @@ def tail_text(text: str, limit: int = 1800) -> str:
     return tail.rstrip("\n")
 
 
-THINKING_DONE_PREFIX = "✓ thinking"
+THINKING_DONE_PREFIX = "✻ thinking"
+THINK_SPINNER = "✶✸✹✺✻✺✹✸"
 
 
 def thinking_header(
@@ -304,64 +341,372 @@ def thinking_header(
     started: float | None = None,
     label: str = "thinking",
 ) -> Text:
-    """Header for a thinking block.
+    """Header for a reasoning block.
 
-    While a model is streaming its reasoning this renders an animated spinner
-    and elapsed time; after completion it becomes a quiet check mark so the
-    finished transcript stays readable.
+    While a model streams its reasoning this shows an animated starburst and
+    elapsed time; after completion it leaves a quiet marker so the finished
+    transcript stays easy to scan.
     """
     line = Text()
     if active:
         base = started if started is not None else time.monotonic()
         elapsed = max(time.monotonic() - base, 0.0)
-        frame = SPINNER_FRAMES[int(elapsed * 10) % len(SPINNER_FRAMES)]
-        line.append(frame, style=f"bold {VIOLET}")
-        line.append(f" {label}…", style=f"italic {VIOLET}")
+        glyph = THINK_SPINNER[int(elapsed * 8) % len(THINK_SPINNER)]
+        line.append(glyph + " ", style=f"bold {VIOLET}")
+        line.append(f"{label}…", style=f"bold italic {VIOLET}")
         line.append(f"  {elapsed:.1f}s", style=MUTED)
     else:
-        line.append("✓ ", style=f"bold {VIOLET}")
+        line.append("✻ ", style=f"bold {VIOLET}")
         line.append("thinking", style=f"italic {VIOLET}")
     return line
 
 
 def output_header(label: str = "response") -> Text:
-    """Header separating the model's answer from its thinking block."""
+    """Header separating a model answer from its reasoning block."""
+    shown = label[:1].upper() + label[1:] if label else label
     line = Text()
     line.append("◆ ", style=f"bold {VIOLET}")
-    line.append(label, style=f"bold {ACCENT}")
+    line.append(shown, style=f"bold {ACCENT}")
     return line
 
 
 def assistant_header(model: str, provider: str | None = None) -> Text:
     line = Text()
-    line.append("◆ ", style=f"bold {VIOLET}")
+    line.append("● ", style=f"bold {ACCENT}")
     line.append(model or "(no model)", style=f"bold {ACCENT}")
     if provider:
-        line.append("  " + provider, style=MUTED)
+        line.append("  ·  ", style=MUTED)
+        line.append(str(provider), style=MUTED)
     return line
 
 
+def user_line(text: str) -> Text:
+    """A readable prompt echo line for the transcript."""
+    line = Text()
+    line.append("❯ ", style=f"bold {ACCENT}")
+    line.append(text, style=TEXT)
+    return line
+
+
+_TOOL_STYLES: dict[str, tuple[str, str, str]] = {
+    "run_command": ("⚡", "Bash", "CYAN"),
+    "read_file": ("◉", "Read", "GREEN"),
+    "write_file": ("✎", "Write", "YELLOW"),
+    "edit_file": ("✎", "Edit", "YELLOW"),
+    "list_dir": ("▸", "List", "CYAN"),
+    "glob_files": ("◇", "Glob", "CYAN"),
+    "grep_files": ("⌕", "Grep", "CYAN"),
+    "web_search": ("⊕", "Web search", "VIOLET"),
+    "web_fetch": ("⇣", "Fetch", "VIOLET"),
+    "ask_user": ("?", "Ask", "YELLOW"),
+    "subagent": ("✦", "Subagent", "VIOLET"),
+    "skill": ("✧", "Skill", "CYAN"),
+    "job_output": ("▤", "Job output", "CYAN"),
+    "kill_job": ("■", "Kill job", "RED"),
+}
+
+
+def tool_meta(name: str) -> tuple[str, str, str]:
+    """Return (icon, friendly label, active palette color) for a tool."""
+    icon, label, color_name = _TOOL_STYLES.get(
+        name, ("⚙", name.replace("_", " ").title() or "Tool", "CYAN")
+    )
+    color = globals().get(color_name, ACCENT)
+    return icon, label, color
+
+
+def tool_label(name: str) -> str:
+    return tool_meta(name)[1]
+
+
+def tool_color(name: str) -> str:
+    return tool_meta(name)[2]
+
+
 def tool_call_line(name: str, summary: str = "") -> Text:
+    icon, label, color = tool_meta(name)
     line = Text("  ")
-    line.append("⚙ ", style=f"bold {VIOLET}")
-    line.append(name, style=f"bold {CYAN}")
+    line.append(icon + " ", style=f"bold {color}")
+    line.append(label, style=f"bold {color}")
+    line.append(" · ", style=MUTED)
+    line.append(name, style=MUTED)
     if summary:
-        line.append("  " + summary, style=MUTED)
+        line.append("  ", style="")
+        line.append(summary, style=f"bold {TEXT}")
     return line
 
 
 def tool_status_line(ok: bool, text: str) -> Text:
-    line = Text("  ")
+    line = Text("  ⎿  ")
     line.append("✓ " if ok else "✗ ", style=f"bold {GREEN if ok else RED}")
-    line.append(text, style=MUTED)
+    line.append(text, style=MUTED if ok else RED)
     return line
 
 
 def tool_denied_line(name: str) -> Text:
-    line = Text("  ")
+    line = Text("  ⎿  ")
     line.append("⊘ ", style=f"bold {YELLOW}")
     line.append(f"{name} denied", style=YELLOW)
     return line
+
+
+def _tool_preview_lines(name: str) -> int:
+    if name in ("read_file", "web_search"):
+        return 10
+    if name in ("web_fetch", "grep_files", "glob_files", "subagent"):
+        return 8
+    return 8
+
+
+def _clip_line(line: str, limit: int = 240) -> str:
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def _read_result_body(lines: list[str], limit: int) -> RenderableType:
+    body = Text()
+    shown = lines[:limit]
+    for index, raw in enumerate(shown):
+        if index:
+            body.append("\n")
+        clipped = _clip_line(raw)
+        match = re.match(r"^(\s*\d+)\|(.*)$", clipped)
+        if match:
+            body.append(match.group(1), style=CYAN)
+            body.append("│", style=GUTTER)
+            body.append(match.group(2), style=TEXT)
+        elif clipped.startswith("…"):
+            body.append(clipped, style=f"italic {YELLOW}")
+        else:
+            body.append(clipped, style=TEXT)
+    if len(lines) > limit:
+        body.append(f"\n… (+{len(lines) - limit} more lines)", style=f"italic {MUTED}")
+    return body
+
+
+def _web_search_body(lines: list[str], limit: int) -> RenderableType:
+    body = Text()
+    header = ""
+    start = 0
+    if lines and lines[0].startswith("web results"):
+        header = lines[0]
+        start = 1
+    results: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for raw in lines[start:]:
+        line = raw.strip()
+        if not line:
+            continue
+        match = re.match(r"^(\d+)\.\s+(.*)$", line)
+        if match:
+            current = {"num": match.group(1), "title": match.group(2), "url": "", "snippet": ""}
+            results.append(current)
+            continue
+        if current is None:
+            continue
+        if not current["url"] and ("://" in line or line.startswith("http")):
+            current["url"] = line
+        elif not current["snippet"]:
+            current["snippet"] = line
+        else:
+            current["snippet"] += " " + line
+    if not results:
+        return _generic_result_body(lines, limit, ok=True)
+    if header:
+        body.append("⌕ ", style=f"bold {VIOLET}")
+        body.append(header.rstrip(":"), style=f"italic {MUTED}")
+    shown: list[dict[str, str]] = []
+    used = 1 if header else 0
+    for item in results:
+        cost = 1 + (1 if item["url"] else 0) + (1 if item["snippet"] else 0)
+        if shown and used + cost > limit:
+            break
+        shown.append(item)
+        used += cost
+    for index, item in enumerate(shown):
+        if index or header:
+            body.append("\n")
+        body.append("  ▸ ", style=f"bold {VIOLET}")
+        body.append(f"{item['num']}. ", style=f"bold {ACCENT}")
+        body.append(_clip_line(item["title"], 180), style=f"bold {TEXT}")
+        if item["url"]:
+            body.append("\n    " + _clip_line(item["url"], 220), style=CYAN)
+        if item["snippet"]:
+            body.append("\n    " + _clip_line(item["snippet"], 220), style=MUTED)
+    hidden = len(results) - len(shown)
+    if hidden > 0:
+        body.append(f"\n… (+{hidden} more result{'s' if hidden != 1 else ''})", style=f"italic {MUTED}")
+    return body
+
+
+def _web_fetch_body(lines: list[str], limit: int) -> RenderableType:
+    body = Text()
+    header_prefixes = ("title:", "url:", "content-type:", "note:")
+    index = 0
+    header_rows: list[tuple[str, str]] = []
+    while index < len(lines):
+        line = lines[index]
+        if not line.strip():
+            index += 1
+            break
+        lowered = line.lower()
+        matched = next((p for p in header_prefixes if lowered.startswith(p)), None)
+        if matched:
+            key = matched[:-1]
+            header_rows.append((key, line[len(matched):].strip()))
+            index += 1
+        else:
+            break
+    for row_index, (key, value) in enumerate(header_rows):
+        if row_index:
+            body.append("\n")
+        body.append(f"{key} ", style=f"bold {VIOLET}")
+        style = CYAN if key == "url" else (f"italic {YELLOW}" if key == "note" else TEXT)
+        body.append(_clip_line(value, 200), style=style)
+    content = lines[index:]
+    if content:
+        if header_rows:
+            body.append("\n")
+        budget = max(1, limit - len(header_rows))
+        for line_index, raw in enumerate(content[:budget]):
+            if line_index:
+                body.append("\n")
+            clipped = _clip_line(raw)
+            if clipped.startswith("…"):
+                body.append(clipped, style=f"italic {YELLOW}")
+            else:
+                body.append(clipped, style=TEXT)
+        hidden = len(content) - min(len(content), budget)
+        if hidden > 0:
+            body.append(f"\n… (+{hidden} more lines)", style=f"italic {MUTED}")
+    return body
+
+
+def _grep_result_body(lines: list[str], limit: int, ok: bool = True) -> RenderableType:
+    if not ok:
+        return _generic_result_body(lines, limit, ok=False)
+    body = Text()
+    shown = lines[:limit]
+    for index, raw in enumerate(shown):
+        if index:
+            body.append("\n")
+        clipped = _clip_line(raw)
+        if clipped.startswith("…"):
+            body.append(clipped, style=f"italic {YELLOW}")
+            continue
+        # tools.py emits "relative/path.py:42: matched line"
+        match = re.match(r"^(.+?):(\d+):(.*)$", clipped)
+        if match:
+            body.append(match.group(1), style=f"bold {CYAN}")
+            body.append(":", style=GUTTER)
+            body.append(match.group(2), style=YELLOW)
+            body.append(":", style=GUTTER)
+            body.append(match.group(3), style=TEXT)
+        else:
+            body.append(clipped, style=TEXT)
+    if len(lines) > limit:
+        body.append(f"\n… (+{len(lines) - limit} more matches)", style=f"italic {MUTED}")
+    return body
+
+
+def _paths_result_body(lines: list[str], limit: int) -> RenderableType:
+    body = Text()
+    shown = lines[:limit]
+    for index, raw in enumerate(shown):
+        if index:
+            body.append("\n")
+        clipped = _clip_line(raw)
+        if clipped.startswith("…"):
+            body.append(clipped, style=f"italic {YELLOW}")
+            continue
+        size_match = re.match(r"^(.*?)\s+(\([\d.]+\s+[KMG]?B\))$", clipped)
+        name = size_match.group(1) if size_match else clipped
+        size = size_match.group(2) if size_match else ""
+        if name.endswith("/"):
+            body.append("▸ ", style=f"bold {ACCENT}")
+            body.append(name, style=f"bold {CYAN}")
+        else:
+            body.append("· ", style=MUTED)
+            body.append(name, style=TEXT)
+        if size:
+            body.append("  " + size, style=MUTED)
+    if len(lines) > limit:
+        body.append(f"\n… (+{len(lines) - limit} more entries)", style=f"italic {MUTED}")
+    return body
+
+
+def _generic_result_body(lines: list[str], limit: int, ok: bool = True) -> RenderableType:
+    body = Text()
+    shown = lines[:limit]
+    style = TEXT if ok else RED
+    for index, raw in enumerate(shown):
+        if index:
+            body.append("\n")
+        clipped = _clip_line(raw)
+        if clipped.startswith("…"):
+            body.append(clipped, style=f"italic {YELLOW}")
+        else:
+            body.append(clipped, style=style)
+    if len(lines) > limit:
+        body.append(f"\n… (+{len(lines) - limit} more lines)", style=f"italic {MUTED}")
+    return body
+
+
+def _ansi_command_body(text: str, limit: int) -> RenderableType:
+    """Render ANSI command output while keeping the preview compact."""
+    lines = text.splitlines()
+    if len(lines) <= limit:
+        return Text.from_ansi(text)
+    clipped = "\n".join(lines[:limit])
+    body = Text.from_ansi(clipped)
+    if body.plain and not body.plain.endswith("\n"):
+        pass
+    body.append(f"\n… (+{len(lines) - limit} more lines)", style=f"italic {MUTED}")
+    return body
+
+
+def tool_result_renderable(
+    name: str,
+    output: str,
+    ok: bool = True,
+    max_lines: int | None = None,
+) -> RenderableType | None:
+    """Render a compact, category-aware preview of a tool's output."""
+    text = (output or "").rstrip("\n")
+    if not text.strip():
+        return None
+    lines = text.splitlines()
+    limit = max(1, max_lines or _tool_preview_lines(name))
+    if name == "read_file" and ok:
+        body = _read_result_body(lines, limit)
+    elif name == "web_search" and ok:
+        body = _web_search_body(lines, limit)
+    elif name == "web_fetch" and ok:
+        body = _web_fetch_body(lines, limit)
+    elif name == "grep_files" and ok:
+        body = _grep_result_body(lines, limit, ok=ok)
+    elif name in ("glob_files", "list_dir") and ok:
+        body = _paths_result_body(lines, limit)
+    elif name == "run_command" and "\x1b[" in text:
+        body = _ansi_command_body(text, limit)
+    elif name == "subagent" and ok:
+        body = Text()
+        start = 0
+        if lines and lines[0].startswith("session_id:"):
+            body.append("✦ ", style=f"bold {VIOLET}")
+            body.append(lines[0], style=CYAN)
+            start = 1
+            while start < len(lines) and not lines[start].strip():
+                start += 1
+            if start < len(lines):
+                body.append("\n")
+        remaining = lines[start:]
+        preview = _generic_result_body(remaining, max(1, limit - (1 if start else 0)), ok=ok)
+        body.append_text(preview)
+        body = body
+    else:
+        body = _generic_result_body(lines, limit, ok=ok)
+    bar_style = GUTTER if ok else RED
+    return Gutter(body, bar="│", style=bar_style)
 
 
 # --------------------------------------------------------------------------- #
@@ -496,19 +841,39 @@ SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
 class WaitingIndicator:
-    """Spinner plus label and elapsed time; re-evaluated on every Live refresh."""
+    """Animated status line with label, optional detail, and elapsed time."""
 
-    def __init__(self, label: str, started: float) -> None:
+    def __init__(
+        self,
+        label: str,
+        started: float,
+        *,
+        icon: str | None = None,
+        detail: str = "",
+        color: str | None = None,
+    ) -> None:
         self.label = label
         self.started = started
+        self.icon = icon
+        self.detail = detail
+        self.color = color or VIOLET
 
     def __rich_console__(self, console: Console, options: Any) -> RenderResult:
         elapsed = max(time.monotonic() - self.started, 0.0)
-        frame = SPINNER_FRAMES[int(elapsed * 10) % len(SPINNER_FRAMES)]
         line = Text()
-        line.append(frame, style=f"bold {VIOLET}")
-        line.append(f"  {self.label}… ", style=MUTED)
-        line.append(f"{elapsed:.1f}s", style=MUTED)
+        if self.icon:
+            frame = THINK_SPINNER[int(elapsed * 8) % len(THINK_SPINNER)]
+            line.append(self.icon + " ", style=f"bold {self.color}")
+            line.append(frame + " ", style=f"bold {self.color}")
+            line.append(f"{self.label}…", style=f"bold {self.color}")
+            if self.detail:
+                line.append("  " + self.detail, style=TEXT)
+            line.append(f"  {elapsed:.1f}s", style=MUTED)
+        else:
+            frame = SPINNER_FRAMES[int(elapsed * 10) % len(SPINNER_FRAMES)]
+            line.append(frame, style=f"bold {self.color}")
+            line.append(f"  {self.label}… ", style=MUTED)
+            line.append(f"{elapsed:.1f}s", style=MUTED)
         yield line
 
 
@@ -614,7 +979,12 @@ class StreamPreview:
         else:
             parts.append(
                 Gutter(
-                    WaitingIndicator(self.label, self.started),
+                    WaitingIndicator(
+                        self.label,
+                        self.started,
+                        icon="✦",
+                        color=VIOLET,
+                    ),
                     bar="│",
                     style=GUTTER,
                 )

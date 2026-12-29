@@ -1,6 +1,6 @@
 # CustomHarness
 
-**CustomHarness** (default command `agent-run`) is a fully user-customisable, Rich-powered terminal coding agent with streaming output, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
+**CustomHarness** (default command `agent-run`) is a fully user-customisable, Rich-powered terminal coding agent with streaming output, selectable CLI themes, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
 
 At install time you pick the command name it runs under (for example `kaliAgent`) and the block-letter banner shown at startup (for example `KALI AGENT`). Change either later with `<command> --customize` (`-c`).
 
@@ -87,6 +87,7 @@ agent-run                   # start open, then use /connect inside
 Connect directly from the command line:
 
 ```bash
+agent-run --theme catppuccin      # pick a CLI color theme for this run
 agent-run --provider ollama
 agent-run --provider openai gpt-4o
 agent-run --provider anthropic claude-sonnet-4-5
@@ -105,6 +106,7 @@ Inside the agent:
 /clear                        clear the screen and conversation, then show the banner again (keeps provider/model)
 /models                       list models from the connected provider
 /mode [ask|auto|read-only]    approval mode for edits and commands
+/theme [name|list]            switch the CLI color theme or list available palettes
 /think [auto|on|off]          request and display model reasoning
 /history                      browse saved conversations; /history tmp (or /tmp) for an ephemeral chat
 /notmp                        disable tmp chat and return to saved history
@@ -127,6 +129,37 @@ While a response is running — including while tools are executing — the prom
 - keep editing or leave a draft — unfinished input is preserved and restored into the next prompt.
 
 The dock’s input pauses briefly while tools/approval prompts run, then resumes automatically.
+
+## Themes and terminal UI
+
+CustomHarness ships with a real CLI theme system. Pick a palette with `/theme`, launch with `--theme NAME`, or set `CUSTOMHARNESS_THEME`:
+
+| Theme | Look |
+| --- | --- |
+| `midnight` | Tokyo Night blues, violets, and crisp cyan highlights (default) |
+| `catppuccin` | Soft pastel Catppuccin Mocha — calm and easy on the eyes |
+| `dracula` | High-contrast purple, pink, and neon green |
+| `nord` | Arctic blues and muted frost tones |
+| `gruvbox` | Warm retro earth tones with bold orange accents |
+| `synthwave` | Neon magenta, electric cyan, and deep violet glow |
+| `matrix` | Phosphor green terminal with vivid contrast |
+| `amber` | Warm monochrome amber for a classic terminal feel |
+
+Inside the session, `/theme` opens a searchable picker, `/theme <name>` switches instantly (and saves the choice to `~/.config/agent-run/theme.json`), and `/theme list` prints the palette table with color swatches. Aliases such as `tokyo`, `cat`, `neon`, `hacker`, and `crt` work too. Switching recolors the prompt, status line, dialogs, tool cards, thinking blocks, Markdown code highlighting, and the startup banner without restarting. Use `--theme NAME` for a one-run override or set `CUSTOMHARNESS_THEME`; `NO_COLOR` still disables color output.
+
+Every part of the transcript has its own visual language:
+
+- **Thinking** — an animated starburst and elapsed timer while reasoning, then a compact `✻ thinking` marker and a dimmed vertical gutter; `Ctrl+T` expands or collapses the last block.
+- **Responses** — a `◆ Response` header with a clean gutter and syntax-highlighted Markdown. Model answers, restored history transcripts, and user prompts are visually distinct.
+- **Tool calls** — each tool gets an icon, friendly name, and semantic color (Bash, Read, Write/Edit, List/Glob/Grep, Web search/Fetch, Subagent, Skill, jobs), a compact argument summary, an animated `running …` line with elapsed time, and a clear `⎿ ✓/✗` result badge.
+- **Command output** — ANSI colors are preserved while long output is clipped; errors use the theme's red gutter.
+- **File reads** — line numbers are aligned and colored like an editor gutter next to the content.
+- **Web search** — results render as numbered cards with a violet marker, cyan URL, and muted snippet.
+- **Web fetch, grep, glob/list, subagents, and job output** — category-aware previews highlight URLs/headers, `path:line:` matches, directory entries, subagent session IDs, and clipped output counts.
+- **Banner and prompt** — the startup banner shows provider/endpoint, model, workspace and git branch, thinking mode, tools, context window, active theme, history mode, and quick shortcuts; the persistent prompt dock shows model/usage/context/tokens and the version badge.
+- **Dialogs** — searchable pickers and masked inputs share the active palette and adapt to terminal resizes.
+
+Themes live in `resources/agent_run/theme.py` and expose semantic tokens (`accent`, `violet`, `cyan`, `green`, `yellow`, `red`, `muted`, `gutter`, `think_gutter`, `text`, `code_theme`, and a logo `gradient`). Add a palette there to make it selectable everywhere. Rendering primitives live in `resources/agent_run/ui.py`.
 
 ## Interactive connect UI
 
@@ -243,13 +276,14 @@ CustomHarness is built to be reshaped. Every meaningful part of the agent is pla
 - **Providers and models** — edit `~/.run/config` to set endpoints, keys, custom `[providers.<name>]` APIs, model aliases, context lengths, and capabilities. Use any OpenAI-compatible or Anthropic-compatible endpoint.
 - **Skills** — drop a `SKILL.md` in `skills/`, `.run/skills/`, `~/.run/skills/`, or `~/.config/agent-run/skills/`. The agent discovers it and loads it with the `skill` tool when a task matches.
 - **Instructions** — add standing instructions with `/system <text>` or `agent-run -s "..."`; switch approval behaviour with `/mode ask|auto|read-only`.
-- **Generation and UI** — tune `/options`, `/think`, and `/mode`; tweak the palette, block-letter font, commands, or tools directly in the Python source (`resources/agent_run/ui.py`, `resources/agent_run/brand.py`).
+- **Generation and UI** — tune `/options`, `/think`, and `/mode`; switch palettes with `/theme`; tweak palettes in `resources/agent_run/theme.py`, rendering in `resources/agent_run/ui.py`, or the block-letter font and commands in the Python source (`resources/agent_run/brand.py`).
 - **Use AI to customise it** — because CustomHarness is a coding agent, you can point it at its own files (`agent-run --cwd ~`) and ask it to write a skill, rewrite your instructions, add a provider, or change the UI. You get the change without editing code by hand. The installer also drops the bundled `customize-harness` skill into `~/.config/agent-run/skills/`, so you can just ask: *“use the customize-harness skill to add a provider for my local vLLM server.”*
 
 ## Configuration
 
 - Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
 - Brand: `~/.config/agent-run/brand.json` holds the installed command name, startup banner header, and the shell rc file that carries the managed alias block. Change it with `<command> --customize` or edit the JSON directly.
+- Theme: `~/.config/agent-run/theme.json` stores the active CLI palette chosen with `/theme` or `--theme` (override the path with `CUSTOMHARNESS_THEME_FILE`).
 - Auth credentials: `~/.customharness/auth.json` (mode 600) stores API keys pasted through the `/connect` UI; override with `CUSTOMHARNESS_AUTH_FILE` or `CUSTOMHARNESS_HOME`.
 - Input history: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
 - Conversation history: `~/.customharness/history/` auto-saves interactive chats; tmp sessions live in `/tmp/customharness/history/` and are deleted on exit. Override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`.
@@ -265,6 +299,8 @@ Global environment overrides:
 - `CUSTOMHARNESS_REPO_URL` — GitHub repository used by `/update` (default `https://github.com/LuunoKimi/CustomHarness`)
 - `CUSTOMHARNESS_BRANCH` — branch fetched by `/update` (default `main`)
 - `CUSTOMHARNESS_AUTH_FILE` — credential store path (default `~/.customharness/auth.json`)
+- `CUSTOMHARNESS_THEME` — CLI theme name (`midnight`, `catppuccin`, `dracula`, `nord`, `gruvbox`, `synthwave`, `matrix`, `amber`); overrides the saved `/theme` choice
+- `CUSTOMHARNESS_THEME_FILE` — path to the saved theme preference (default `~/.config/agent-run/theme.json`)
 - `NO_COLOR` — disable colored output
 
 ## Uninstall
@@ -311,7 +347,8 @@ resources/
     commands.py          slash commands, completion, REPL
     lineedit.py          raw-mode line editor with inline menus
     config.py            ~/.run/config (TOML) loading and template
-    ui.py                Rich consoles, logo, palette, live previews
+    theme.py             built-in color themes, theme persistence, live palette sync
+    ui.py                Rich consoles, logo, tool cards, headers, live previews
   skills/
     customize-harness/   bundled skill for AI-driven self-customisation
   requirements.txt       Python dependency list (rich)

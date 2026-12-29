@@ -14,6 +14,7 @@ from .brand import load_brand, run_customize
 from .commands import connect_agent, print_model_table
 from .config import config_path, ensure_config, load_config
 from .providers import ProviderError, make_provider, provider_names
+from .theme import resolve_name as resolve_theme_name, theme_choices_text
 from .ui import UI
 
 
@@ -42,6 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
             "\n"
             "inside the agent:\n"
             "  /connect [provider] [model]   connect: opens the provider/API-key picker when no args (alias: /login)\n"
+            "  /theme [name]                switch the CLI color theme or list palettes\n"
             "  /logout                       disconnect/credentials picker (alias: /disconnect)\n"
             "  /model                        open the model picker (works even when a model is selected)\n"
             "  /clear                        clear the screen and conversation, then show the banner again\n"
@@ -54,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  ~/.run/config   TOML created on first run: built-in provider endpoints and keys,\n"
             "                   custom [providers.<name>] APIs, startup provider/model, [[models]]\n"
             f"  ~/.config/agent-run/brand.json   command name and banner header (--customize)\n"
+            "  ~/.config/agent-run/theme.json   saved CLI color theme (/theme)\n"
             "  ~/.customharness/history/        auto-saved conversation history (tmp: /tmp/customharness/history)\n"
             "  RUN_CONFIG      override the config file path\n"
             "\n"
@@ -68,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  CUSTOMHARNESS_HISTORY_DIR  override ~/.customharness/history\n"
             "  CUSTOMHARNESS_REPO_URL     GitHub repo used by /update (default: LuunoKimi/CustomHarness)\n"
             "  CUSTOMHARNESS_AUTH_FILE    credential store path (default: ~/.customharness/auth.json)\n"
+            f"  CUSTOMHARNESS_THEME        color theme: {theme_choices_text()}\n"
             "  NO_COLOR              disable colored output"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -168,6 +172,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="with --customize: new banner header, e.g. 'NOVA AGENT' (skips the prompt)",
     )
+    parser.add_argument(
+        "--theme",
+        default=None,
+        metavar="NAME",
+        help=(
+            "CLI color theme for this run: "
+            f"{theme_choices_text()} (default: saved /theme choice, else midnight)"
+        ),
+    )
     parser.add_argument("--no-color", action="store_true", help="disable colored output")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
@@ -182,7 +195,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.customize_name is not None or args.customize_banner is not None:
         parser.error("--name and --banner can only be used with --customize")
 
-    ui = UI(no_color=args.no_color)
+    selected_theme: str | None = None
+    if args.theme is not None:
+        try:
+            selected_theme = resolve_theme_name(args.theme)
+        except ValueError as exc:
+            parser.error(str(exc))
+    ui = UI(no_color=args.no_color, theme=selected_theme)
 
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)

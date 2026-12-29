@@ -32,6 +32,7 @@ from .tools import MUTATING_TOOLS, ToolResult, Tools, tool_summary
 from .ui import (
     ACCENT,
     CODE_THEME,
+    CYAN,
     GREEN,
     GUTTER,
     MUTED,
@@ -52,8 +53,13 @@ from .ui import (
     think_short,
     thinking_header,
     tool_call_line,
+    tool_color,
     tool_denied_line,
+    tool_label,
+    tool_meta,
+    tool_result_renderable,
     tool_status_line,
+    user_line,
 )
 
 THINKING_COLLAPSED_LINES = 5
@@ -334,13 +340,19 @@ class Agent:
         return line
 
     def build_banner(self) -> Panel:
+        from .theme import ACTIVE_THEME
+
         info = self.model_info
         title = Text()
-        title.append("◆ ", style=f"bold {VIOLET}")
+        title.append("✦ ", style=f"bold {VIOLET}")
         if self.provider is None:
             title.append("open session", style=f"bold {YELLOW}")
-            subtitle = Text("not connected — use /connect <provider> or /login", style=MUTED)
-            model_name = Text("(no model)", style=MUTED, no_wrap=True, overflow="ellipsis")
+            subtitle = Text(
+                "not connected — use /connect <provider> or /login", style=MUTED
+            )
+            model_name = Text(
+                "(no model)", style=MUTED, no_wrap=True, overflow="ellipsis"
+            )
             model_meta = Text("idle", style=MUTED, no_wrap=True, overflow="ellipsis")
         else:
             title.append(self.provider.label, style=f"bold {ACCENT}")
@@ -357,7 +369,9 @@ class Agent:
                 meta_bits = self.provider.name
             else:
                 meta_bits = "pick one with /model"
-            model_meta = Text(meta_bits, style=MUTED, no_wrap=True, overflow="ellipsis")
+            model_meta = Text(
+                meta_bits, style=MUTED, no_wrap=True, overflow="ellipsis"
+            )
         head = Table.grid(expand=True)
         head.add_column(ratio=1)
         head.add_column(justify="right")
@@ -368,38 +382,86 @@ class Agent:
         workspace_text = str(self.workspace) + (f"  ({branch})" if branch else "")
         if not self.tools_enabled:
             tools_text = "disabled"
+            tools_color = MUTED
         elif self.provider is None:
             tools_text = f"{len(self.tools.names())} ready"
+            tools_color = CYAN
         else:
-            tools_text = f"{len(self.tools.names())} enabled" if self.tools_active() else "disabled"
+            tools_text = (
+                f"{len(self.tools.names())} enabled"
+                if self.tools_active()
+                else "disabled"
+            )
+            tools_color = CYAN if self.tools_active() else MUTED
+        mode_text = self.mode_label()
+        mode_color = {
+            "ask": YELLOW,
+            "auto": GREEN,
+            "read-only": CYAN,
+        }.get(self.mode, TEXT)
         meta = Table.grid(expand=True, padding=(0, 1))
-        meta.add_column(no_wrap=True)
+        meta.add_column(no_wrap=True, style=MUTED)
         meta.add_column(ratio=1)
-        meta.add_column(no_wrap=True)
+        meta.add_column(no_wrap=True, style=MUTED)
         meta.add_column(ratio=1)
         meta.add_row(
             Text("model", style=MUTED),
-            Text(self.model or "(none)", no_wrap=True, overflow="ellipsis"),
+            Text(
+                self.model or "(none)",
+                style=f"bold {TEXT}" if self.model else MUTED,
+                no_wrap=True,
+                overflow="ellipsis",
+            ),
             Text("thinking", style=MUTED),
-            Text(think_short(self.think)),
+            Text(
+                think_short(self.think),
+                style=GREEN if self.think is True else (MUTED if self.think is False else TEXT),
+            ),
         )
         meta.add_row(
             Text("workspace", style=MUTED),
-            Text(workspace_text, no_wrap=True, overflow="ellipsis"),
+            Text(workspace_text, no_wrap=True, overflow="ellipsis", style=TEXT),
             Text("mode", style=MUTED),
-            Text(self.mode_label()),
+            Text(mode_text, style=mode_color),
         )
         meta.add_row(
             Text("context", style=MUTED),
-            Text(short_count(ctx) if ctx else "unknown"),
+            Text(short_count(ctx) if ctx else "unknown", style=TEXT),
             Text("tools", style=MUTED),
-            Text(tools_text),
+            Text(tools_text, style=tools_color),
+        )
+        history_text = "disabled"
+        history_color = MUTED
+        if self.history_store is not None:
+            store = self.history_store
+            if store.temporary:
+                history_text = f"tmp · {store.temp_root} (removed on exit)"
+                history_color = YELLOW
+            else:
+                history_text = f"auto-saved · {store.root}"
+                history_color = MUTED
+        meta.add_row(
+            Text("theme", style=MUTED),
+            Text(
+                f"{ACTIVE_THEME.name} · {ACTIVE_THEME.label}",
+                style=ACCENT,
+                no_wrap=True,
+                overflow="ellipsis",
+            ),
+            Text("history", style=MUTED),
+            Text(
+                history_text,
+                style=history_color,
+                no_wrap=True,
+                overflow="ellipsis",
+            ),
         )
 
         tips = Text()
         if self.provider is None:
             tip_items = [
                 ("/connect", "connect"),
+                ("/theme", "style"),
                 ("/help", "commands"),
                 ("Tab", "completes"),
                 ("Ctrl+D", "quits"),
@@ -407,33 +469,34 @@ class Agent:
         else:
             tip_items = [
                 ("/help", "commands"),
+                ("/theme", "style"),
+                ("@", "files"),
+                ("!", "shell"),
                 ("Tab", "completes"),
-                ("Ctrl+C", "interrupts"),
+                ("Ctrl+T", "thinking"),
                 ("Ctrl+D", "quits"),
             ]
         for index, (key, description) in enumerate(tip_items):
             if index:
-                tips.append("  ·  ", style=MUTED)
+                tips.append("  ·  ", style=GUTTER)
             tips.append(key, style=f"bold {ACCENT}")
             tips.append(" " + description, style=MUTED)
 
-        history_line: Text | None = None
-        if self.history_store is not None:
-            store = self.history_store
-            if store.temporary:
-                history_value = f"tmp · {store.temp_root} (removed on exit)"
-                history_color = YELLOW
-            else:
-                history_value = f"auto-saved · {store.root}"
-                history_color = MUTED
-            history_line = Text.assemble(
-                ("history  ", MUTED), (history_value, history_color)
-            )
-        if history_line is not None:
-            body = Group(head, Text(""), meta, Text(""), history_line, Text(""), tips)
-        else:
-            body = Group(head, Text(""), meta, Text(""), tips)
-        return Panel(body, box=box.ROUNDED, border_style=GUTTER, padding=(1, 2))
+        body = Group(
+            head,
+            Text(""),
+            meta,
+            Text(""),
+            tips,
+        )
+        return Panel(
+            body,
+            box=box.ROUNDED,
+            border_style=GUTTER,
+            title=f"[bold {ACCENT}] session [/]",
+            title_align="left",
+            padding=(1, 2),
+        )
 
     def build_reply_renderable(
         self,
@@ -1170,8 +1233,18 @@ class Agent:
         if self.silent or not ui.live_enabled:
             return self.tools.execute(name, arguments)
         started = time.monotonic()
+        icon, label, color = tool_meta(name)
+        summary = tool_summary(name, arguments)
         indicator = Gutter(
-            WaitingIndicator(f"running {name}", started), bar="│", style=GUTTER
+            WaitingIndicator(
+                f"running {label}",
+                started,
+                icon=icon,
+                detail=summary,
+                color=color,
+            ),
+            bar="│",
+            style=GUTTER,
         )
         live = Live(
             get_renderable=lambda: indicator,
@@ -1293,23 +1366,9 @@ class Agent:
             status = f"{'done' if ok else 'failed'} · {duration:.2f}s"
         if not self.silent:
             ui.console.print(tool_status_line(ok, status))
-
-            output = result.output or ""
-            lines = output.rstrip("\n").splitlines()
-            if lines:
-                max_lines = 8
-                clipped: list[str] = []
-                for line in lines[:max_lines]:
-                    clipped.append(line if len(line) <= 240 else line[:239] + "…")
-                if len(lines) > max_lines:
-                    clipped.append(f"… (+{len(lines) - max_lines} more lines)")
-                ui.console.print(
-                    Gutter(
-                        Text("\n".join(clipped), style="" if ok else MUTED),
-                        bar="│",
-                        style=GUTTER,
-                    )
-                )
+            rendered = tool_result_renderable(name, result.output or "", ok=ok)
+            if rendered is not None:
+                ui.console.print(rendered)
 
         output = result.output or ""
 
@@ -1564,9 +1623,7 @@ class Agent:
         for role, content in entries:
             if role == "user":
                 ui.console.print()
-                ui.console.print(
-                    Text.assemble(("❯ ", f"bold {ACCENT}"), (content, ""))
-                )
+                ui.console.print(user_line(content))
             else:
                 ui.console.print(
                     self.build_reply_renderable("", content, False, header=header)
