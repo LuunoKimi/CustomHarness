@@ -6,7 +6,7 @@ At install time you pick the command name it runs under (for example `kaliAgent`
 
 ## Requirements
 
-- Python 3.11+
+- Python 3.11+ (`install.sh` checks for it, installs a newer interpreter with the system package manager — asking for your password via `sudo` when needed — or falls back to a per-user download with `uv`; pass `--no-python-install` to disable)
 - [`rich`](https://github.com/Textualize/rich) (installed automatically by `install.sh` if missing)
 
 Works on Linux, macOS, and Termux/Android. Pure standard library otherwise (no build step, no virtualenv required).
@@ -60,7 +60,8 @@ Or let the installer remove the clone itself:
 | Option | Description |
 | --- | --- |
 | `--prefix DIR` | Install prefix (default: `$PREFIX` if set, else `~/.local`) |
-| `--python CMD` | Python interpreter to use (default: `python3`) |
+| `--python CMD` | Python interpreter to use (default: best `python3.x` on `PATH`, preferring 3.11+) |
+| `--no-python-install` | Do not try to install Python 3.11+ automatically when missing/too old |
 | `--name NAME` | Command name to install (default: `agent-run`, or the saved name) |
 | `--banner TEXT` | Banner header shown at startup (default: derived from `--name`, e.g. `KALI AGENT` for `kaliAgent`) |
 | `--no-prompt` | Never ask; use `--name`/`--banner` or the current/default values |
@@ -100,7 +101,8 @@ Inside the agent:
 ```text
 /connect <provider> [model]   connect or switch provider (alias /login)
 /connect custom my-model --base-url http://127.0.0.1:8000/v1
-/model [name]                 show or switch the active model
+/model [name]                 open the model picker, or switch directly to a model name
+/clear                        clear the screen and conversation, then show the banner again (keeps provider/model)
 /models                       list models from the connected provider
 /mode [ask|auto|read-only]    approval mode for edits and commands
 /think [auto|on|off]          request and display model reasoning
@@ -121,20 +123,23 @@ While a response is running, the prompt box stays docked at the bottom of the te
 
 - type a normal message and press Enter — it is queued, shown in the prompt status (`queued 1`), and sent to the model automatically as soon as the current task finishes;
 - type `!command` and press Enter — it runs immediately and its output appears above the dock while the model continues;
+- type a UI slash command such as `/connect` or `/model` — its picker opens immediately, then the dock and live response resume;
 - keep editing or leave a draft — unfinished input is preserved and restored into the next prompt.
 
 The dock’s input pauses briefly while tools/approval prompts run, then resumes automatically.
 
 ## Interactive connect UI
 
-- `/connect` or `/login` (with no arguments) opens a compact searchable provider picker. Use ↑/↓ and Enter (or type to filter), pick a provider, edit the base URL when needed (custom endpoints), and paste an API key into the masked input. Keys are stored in `~/.customharness/auth.json` (mode 600), and a model picker opens if the provider lists several models.
+- `/connect` or `/login` (with no arguments) opens a compact searchable provider picker. Use ↑/↓ and Enter (or type to filter), pick a provider, edit the base URL when needed (custom endpoints), and paste an API key into the masked input. Keys are stored in `~/.customharness/auth.json` (mode 600), and the model picker opens with the current model highlighted — even when a model is already selected. `/connect` works while a response is streaming too: the picker opens immediately and the response resumes when you finish.
+- `/model` (with no arguments) opens the same searchable model picker for the connected provider, with the current model highlighted — even when a model is already selected. `/model <name>` still switches directly.
+- `/clear` (or `/reset`) clears the whole screen and conversation, then prints the logo and banner again like a fresh start while keeping the connected provider and model.
 - `/logout` or `/disconnect` opens the connection/credentials picker. Selecting the active connection or a saved credential disconnects it; **Ctrl+D twice** on an entry permanently deletes its saved credential (and logs out if it is active).
 - In `/connect`, **Ctrl+D twice** on a provider in the picker deletes its saved credential without connecting.
 - All pickers support Esc/Ctrl+C to cancel, type-to-filter, and bracketed paste. Existing argument forms like `/connect openai gpt-4o` still work.
 
 ## Sessions and history
 
-Conversations are saved automatically after each turn to `~/.customharness/history/` (readable JSON snapshots). In a terminal, `/history` opens a session picker where Enter loads the highlighted session and **Ctrl+D twice** deletes it. `/history list` prints the table instead:
+Conversations are saved automatically after each turn to `~/.customharness/history/` (readable JSON snapshots). Loading a session restores its conversation, provider connection, endpoint, and model together. In a terminal, `/history` opens a session picker where Enter loads the highlighted session and **Ctrl+D twice** deletes it. `/history list` prints the table instead:
 
 | Command | What it does |
 | --- | --- |

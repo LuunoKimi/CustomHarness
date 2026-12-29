@@ -133,11 +133,13 @@ def select_item(
     *,
     on_delete: Callable[[MenuEntry], str | None] | None = None,
     reload: Callable[[], list[MenuEntry]] | None = None,
+    initial: str | None = None,
 ) -> str | None:
     """Show a searchable picker. Returns the selected value, or None on cancel.
 
     ``on_delete`` is called only after Ctrl+D is pressed twice quickly on the
     highlighted entry; it should return a status message (or None).
+    ``initial`` highlights the entry whose value matches it.
     """
     if not editor_available():
         return None
@@ -145,6 +147,12 @@ def select_item(
     query = ""
     index = 0
     offset = 0
+    if initial is not None:
+        for pos, entry in enumerate(items):
+            if entry.value == initial:
+                index = pos
+                offset = pos
+                break
     pending_value: str | None = None
     pending_time = 0.0
     status = ""

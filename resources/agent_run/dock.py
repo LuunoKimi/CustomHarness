@@ -89,6 +89,7 @@ class PromptDock:
         self._input_chars: list[str] = []
         self._input_cursor = 0
         self._shell_commands: list[str] = []
+        self._commands: list[str] = []
 
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -150,8 +151,11 @@ class PromptDock:
         with self._input_lock:
             queued = len(getattr(self.ui, "dock_queue", []) or [])
             shells = len(self._shell_commands)
+            commands = len(self._commands)
         if queued:
             items.append(("queued", str(queued), YELLOW))
+        if commands:
+            items.append(("command", str(commands), YELLOW))
         if shells:
             items.append(("shell", str(shells), YELLOW))
         if self._paused:
@@ -180,7 +184,7 @@ class PromptDock:
                 )
             return line
         if not text:
-            placeholder = "message or !command… (Enter queues)"
+            placeholder = "message, /command or !command…"
             placeholder = _truncate(placeholder, max(0, budget - 2))
             cursor_code = _color_code(ACCENT, self.ui, bold=True)
             cur = (cursor_code + "▌" + RESET) if cursor_code else "▌"
@@ -488,6 +492,9 @@ class PromptDock:
                     if command:
                         with self._input_lock:
                             self._shell_commands.append(command)
+                elif text.startswith("/") and not text.startswith("//"):
+                    with self._input_lock:
+                        self._commands.append(text)
                 else:
                     queue = getattr(self.ui, "dock_queue", None)
                     if isinstance(queue, list):
@@ -515,6 +522,12 @@ class PromptDock:
         with self._input_lock:
             commands = list(self._shell_commands)
             self._shell_commands.clear()
+            return commands
+
+    def take_commands(self) -> list[str]:
+        with self._input_lock:
+            commands = list(self._commands)
+            self._commands.clear()
             return commands
 
     # -- enter / exit ------------------------------------------------------ #
@@ -576,11 +589,15 @@ class PromptDock:
                 self._input_cursor = 0
                 leftover = list(self._shell_commands)
                 self._shell_commands.clear()
-            if leftover:
+                leftover_commands = list(self._commands)
+                self._commands.clear()
+            if leftover or leftover_commands:
                 queue = getattr(self.ui, "dock_queue", None)
                 if isinstance(queue, list):
                     for command in leftover:
                         queue.append("!" + command)
+                    for command in leftover_commands:
+                        queue.append(command)
             sys.stdout.flush()
             position = _query_cursor_row(0.15)
             output_row = (

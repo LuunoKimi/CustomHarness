@@ -722,6 +722,9 @@ class _Editor:
                 for entry in self.command_entries
                 if entry.label.startswith(prefix)
             ]
+            # An exact command match (e.g. /model vs /models) must be the
+            # default selection so Enter runs what was typed.
+            entries.sort(key=lambda entry: 0 if entry.label.lower() == prefix else 1)
             if not entries:
                 self._close_menu()
                 return

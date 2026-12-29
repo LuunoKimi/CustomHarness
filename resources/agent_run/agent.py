@@ -686,6 +686,58 @@ class Agent:
                 except Exception:
                     pass
 
+    def _drain_dock_commands(self, live: Live | None = None) -> None:
+        """Run slash commands typed into the dock while the model streams.
+
+        UI-safe commands (connect/model/help/etc.) open their normal dialogs
+        immediately: the live preview stops, the dock yields the screen, the
+        command runs, and then the dock and preview are restored. Commands that
+        mutate the conversation are deferred until the turn finishes.
+        """
+        dock = getattr(self.ui, "dock", None)
+        if dock is None:
+            return
+        take = getattr(dock, "take_commands", None)
+        if not callable(take):
+            return
+        commands = take()
+        if not commands:
+            return
+        from .commands import handle_command, is_immediate_dock_command
+
+        immediate = [text for text in commands if is_immediate_dock_command(text)]
+        deferred = [text for text in commands if not is_immediate_dock_command(text)]
+        if deferred:
+            queue = getattr(self.ui, "dock_queue", None)
+            if isinstance(queue, list):
+                queue.extend(deferred)
+        if not immediate:
+            return
+        stopped = False
+        if live is not None:
+            try:
+                live.stop()
+                stopped = True
+            except Exception:
+                stopped = False
+        dock_left = False
+        try:
+            dock.__exit__(None, None, None)
+            dock_left = True
+            for text in immediate:
+                handle_command(self, text)
+        finally:
+            if dock_left:
+                try:
+                    dock.__enter__()
+                except Exception:
+                    pass
+            if stopped and live is not None:
+                try:
+                    live.start(refresh=True)
+                except Exception:
+                    pass
+
     def collect_job_notifications(self) -> list[Text]:
         """Report newly finished background jobs and queue them as notes.
 
@@ -755,6 +807,7 @@ class Agent:
                     for note in notes:
                         self.ui.console.print(note)
                 turn = self._stream_assistant()
+                self._drain_dock_commands()
                 self._drain_dock_shell_commands()
                 if turn.error is not None or turn.interrupted:
                     return
@@ -770,6 +823,7 @@ class Agent:
                 finally:
                     if dock is not None:
                         dock.resume_input()
+                self._drain_dock_commands()
                 self._drain_dock_shell_commands()
             if not self.silent:
                 self.ui.warn(
@@ -837,9 +891,11 @@ class Agent:
                 live = None
                 preview = None
 
+        self._drain_dock_commands(live)
         self._drain_dock_shell_commands(live)
         try:
             for event in stream:
+                self._drain_dock_commands(live)
                 self._drain_dock_shell_commands(live)
                 kind = event.get("type")
                 if kind == "thinking":
@@ -1530,37 +1586,84 @@ class Agent:
         if "think" in data and data.get("think") in (None, True, False):
             self.think = data.get("think")
 
-        note = ""
         saved_provider = data.get("provider")
         saved_model = data.get("model")
-        if isinstance(saved_model, str) and saved_model:
-            if self.provider is None:
-                who = saved_provider if isinstance(saved_provider, str) and saved_provider else "a provider"
-                note = f" (saved with {who} and model {saved_model}; use /connect to resume)"
-            elif (
-                isinstance(saved_provider, str)
-                and saved_provider
-                and saved_provider != self.provider.name
-            ):
-                note = (
-                    f" (saved with provider {saved_provider}; keeping current provider "
-                    f"{self.provider.name} and model {self.model or '(none)'})"
+        saved_base_url = data.get("base_url")
+        saved_model_text = saved_model if isinstance(saved_model, str) else ""
+        saved_provider_text = (
+            saved_provider.strip() if isinstance(saved_provider, str) else ""
+        )
+        saved_base = (
+            saved_base_url.strip() if isinstance(saved_base_url, str) else ""
+        )
+        note = ""
+        if saved_provider_text:
+            same_provider = (
+                self.provider is not None
+                and self.provider.name == saved_provider_text
+            )
+            same_endpoint = same_provider and (
+                not saved_base or self.provider.base_url == saved_base
+            )
+            if not same_endpoint:
+                from .commands import connect_agent
+
+                connected = connect_agent(
+                    self,
+                    saved_provider_text,
+                    saved_model_text,
+                    base_url=saved_base or None,
+                    quiet=True,
                 )
-            elif getattr(self.provider, "supports_pull", False):
-                try:
-                    models = self.refresh_models()
-                except ProviderError:
-                    models = self.models_cache or []
-                match = resolve_model(saved_model, models)
-                if match is not None:
-                    self.set_model(match.name, match)
-                    if match.context_length is None:
-                        self._refresh_model_info()
-                elif saved_model != self.model:
-                    note = (
-                        f" (saved model {saved_model} is not installed; keeping {self.model})"
+                if not connected:
+                    return (
+                        f" (saved provider {saved_provider_text} could not be "
+                        "restored; use /connect)"
                     )
-            else:
-                match = resolve_model(saved_model, self.models_cache or [])
-                self.set_model(match.name if match is not None else saved_model)
+                # connect_agent already selected the saved model if it exists;
+                # keep the normal validation path for providers with model lists.
+                if saved_model_text:
+                    note = self._restore_saved_model(saved_model_text)
+                return note
+            if saved_model_text:
+                note = self._restore_saved_model(saved_model_text)
+            return note
+        if saved_model_text:
+            return self._restore_saved_model(saved_model_text, saved_provider_text)
         return note
+
+    def _restore_saved_model(
+        self, saved_model: str, saved_provider: str = ""
+    ) -> str:
+        """Apply a saved model name to the current provider, noting mismatches."""
+        if not saved_model:
+            return ""
+        if self.provider is None:
+            who = saved_provider or "a provider"
+            return (
+                f" (saved with {who} and model {saved_model}; use /connect to resume)"
+            )
+        if saved_provider and saved_provider != self.provider.name:
+            return (
+                f" (saved with provider {saved_provider}; keeping current provider "
+                f"{self.provider.name} and model {self.model or '(none)'})"
+            )
+        if getattr(self.provider, "supports_pull", False):
+            try:
+                models = self.refresh_models()
+            except ProviderError:
+                models = self.models_cache or []
+            match = resolve_model(saved_model, models)
+            if match is not None:
+                self.set_model(match.name, match)
+                if match.context_length is None:
+                    self._refresh_model_info()
+            elif saved_model != self.model:
+                return (
+                    f" (saved model {saved_model} is not installed; "
+                    f"keeping {self.model})"
+                )
+            return ""
+        match = resolve_model(saved_model, self.models_cache or [])
+        self.set_model(match.name if match is not None else saved_model)
+        return ""

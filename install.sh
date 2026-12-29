@@ -33,7 +33,8 @@ on $SHELL, else ~/.profile). Change the command name or banner later with
 
 Options:
   --prefix DIR     install prefix (default: $PREFIX if set, else $HOME/.local)
-  --python CMD     Python interpreter to use (default: python3)
+  --python CMD     Python interpreter to use (default: best python3.x on PATH)
+  --no-python-install  do not try to install Python 3.11+ automatically
   --name NAME      command name to install, e.g. --name kaliAgent
   --banner TEXT    banner header shown at startup, e.g. --banner "KALI AGENT"
   --no-prompt      never ask; use --name/--banner or the defaults
@@ -72,6 +73,7 @@ BANNER_SET=0
 NO_PROMPT=0
 UNINSTALL=0
 NO_DEPS=0
+NO_PYTHON_INSTALL=0
 CLEAN=0
 NO_RC=0
 NO_SKILLS=0
@@ -136,6 +138,10 @@ while [ $# -gt 0 ]; do
             NO_DEPS=1
             shift
             ;;
+        --no-python-install)
+            NO_PYTHON_INSTALL=1
+            shift
+            ;;
         --uninstall)
             UNINSTALL=1
             shift
@@ -183,38 +189,184 @@ SHARE_DIR="$PREFIX_DIR/share/agent-run"
 
 PY=""
 PY_PATH=""
+OLD_PY_FOUND=""
 
-find_python() {
-    require_version=$1
-    candidate=""
-    if [ -n "$PYTHON_ARG" ]; then
-        candidate=$PYTHON_ARG
-    elif [ -n "${PYTHON:-}" ]; then
-        candidate=$PYTHON
-    else
-        for name in python3 python; do
-            if command -v "$name" >/dev/null 2>&1; then
-                candidate=$name
-                break
-            fi
-        done
-    fi
+python_version() {
+    candidate=$1
     [ -n "$candidate" ] || return 1
     if ! command -v "$candidate" >/dev/null 2>&1 && [ ! -x "$candidate" ]; then
         return 1
     fi
-    if ! "$candidate" -c 'import sys' >/dev/null 2>&1; then
-        return 1
+    "$candidate" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null
+}
+
+python_ge_311() {
+    candidate=$1
+    "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
+}
+
+find_python() {
+    require_version=$1
+    candidates=""
+    if [ -n "$PYTHON_ARG" ]; then
+        candidates=$PYTHON_ARG
+    elif [ -n "${PYTHON:-}" ]; then
+        candidates=$PYTHON
+    else
+        for name in python3.14 python3.13 python3.12 python3.11 python3 python; do
+            if command -v "$name" >/dev/null 2>&1; then
+                candidates="$candidates $name"
+            fi
+        done
     fi
-    if [ "$require_version" = 1 ]; then
-        if ! "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
-            found=$("$candidate" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || echo unknown)
-            die "Python 3.11 or newer is required (found $found); pass --python to choose another interpreter"
+    OLD_PY_FOUND=""
+    for candidate in $candidates; do
+        version=$(python_version "$candidate") || continue
+        if [ "$require_version" = 1 ] && ! python_ge_311 "$candidate"; then
+            if [ -z "$OLD_PY_FOUND" ]; then
+                OLD_PY_FOUND=$version
+            fi
+            continue
+        fi
+        PY=$candidate
+        PY_PATH=$("$candidate" -c 'import sys; print(sys.executable)') || return 1
+        return 0
+    done
+    return 1
+}
+
+is_termux() {
+    [ -n "${TERMUX_VERSION:-}" ] && return 0
+    case "${PREFIX:-}" in
+        *com.termux*) return 0 ;;
+    esac
+    [ -d /data/data/com.termux/files/usr ] && return 0
+    return 1
+}
+
+run_as_admin() {
+    if [ "$(id -u 2>/dev/null || echo 1)" = 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        if [ ! -t 0 ] && ! sudo -n true 2>/dev/null; then
+            return 126
+        fi
+        if [ -t 0 ]; then
+            echo "  administrator permission is needed — enter your password if sudo asks." >&2
+        fi
+        sudo "$@"
+    elif command -v doas >/dev/null 2>&1; then
+        doas "$@"
+    else
+        return 127
+    fi
+}
+
+try_install_python() {
+    # Try the platform's package manager first, then fall back to a per-user
+    # download with uv (which needs no administrator password).
+    if [ -n "$OLD_PY_FOUND" ]; then
+        echo "Python 3.11+ not found (found $OLD_PY_FOUND); installing a newer Python..." >&2
+    else
+        echo "Python 3.11+ not found; installing Python..." >&2
+    fi
+    if is_termux && command -v pkg >/dev/null 2>&1; then
+        echo "  using Termux pkg..." >&2
+        if pkg install -y python >/dev/null 2>&1 && find_python 1; then
+            return 0
         fi
     fi
-    PY=$candidate
-    PY_PATH=$("$candidate" -c 'import sys; print(sys.executable)') || return 1
-    return 0
+    if command -v apt-get >/dev/null 2>&1; then
+        echo "  using apt-get..." >&2
+        run_as_admin env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+        for pkgname in python3.13 python3.12 python3.11 python3; do
+            if [ "$pkgname" != "python3" ] && ! apt-cache show "$pkgname" >/dev/null 2>&1; then
+                continue
+            fi
+            if run_as_admin env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$pkgname" >/dev/null 2>&1; then
+                if find_python 1; then
+                    return 0
+                fi
+            fi
+        done
+    elif command -v dnf >/dev/null 2>&1; then
+        echo "  using dnf..." >&2
+        for pkgname in python3.13 python3.12 python3.11 python3; do
+            if [ "$pkgname" != "python3" ] && ! run_as_admin dnf -q list --available "$pkgname" >/dev/null 2>&1; then
+                continue
+            fi
+            if run_as_admin dnf -y install "$pkgname" >/dev/null 2>&1; then
+                if find_python 1; then
+                    return 0
+                fi
+            fi
+        done
+    elif command -v yum >/dev/null 2>&1; then
+        echo "  using yum..." >&2
+        for pkgname in python3.13 python3.12 python3.11 python3; do
+            if run_as_admin yum -y install "$pkgname" >/dev/null 2>&1; then
+                if find_python 1; then
+                    return 0
+                fi
+            fi
+        done
+    elif command -v pacman >/dev/null 2>&1; then
+        echo "  using pacman..." >&2
+        if run_as_admin pacman -Sy --noconfirm python >/dev/null 2>&1 && find_python 1; then
+            return 0
+        fi
+    elif command -v zypper >/dev/null 2>&1; then
+        echo "  using zypper..." >&2
+        for pkgname in python313 python312 python311 python3; do
+            if run_as_admin zypper --non-interactive install "$pkgname" >/dev/null 2>&1; then
+                if find_python 1; then
+                    return 0
+                fi
+            fi
+        done
+    elif command -v apk >/dev/null 2>&1; then
+        echo "  using apk..." >&2
+        if run_as_admin apk add --no-cache python3 >/dev/null 2>&1 && find_python 1; then
+            return 0
+        fi
+    elif command -v xbps-install >/dev/null 2>&1; then
+        echo "  using xbps-install..." >&2
+        if run_as_admin xbps-install -Sy python3 >/dev/null 2>&1 && find_python 1; then
+            return 0
+        fi
+    elif command -v brew >/dev/null 2>&1; then
+        echo "  using Homebrew..." >&2
+        for pkgname in python@3.12 python@3.13 python; do
+            if brew install "$pkgname" >/dev/null 2>&1 && find_python 1; then
+                return 0
+            fi
+        done
+    fi
+    if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
+        echo "  downloading Python 3.11 with uv (no administrator permission needed)..." >&2
+        if ! command -v uv >/dev/null 2>&1; then
+            if command -v curl >/dev/null 2>&1; then
+                curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1 || true
+            else
+                wget -qO- https://astral.sh/uv/install.sh | sh >/dev/null 2>&1 || true
+            fi
+        fi
+        uv_bin=""
+        if command -v uv >/dev/null 2>&1; then
+            uv_bin=$(command -v uv)
+        elif [ -x "$HOME/.local/bin/uv" ]; then
+            uv_bin="$HOME/.local/bin/uv"
+        fi
+        if [ -n "$uv_bin" ] && "$uv_bin" python install 3.11 >/dev/null 2>&1; then
+            uv_py=$("$uv_bin" python find 3.11 2>/dev/null || true)
+            if [ -n "$uv_py" ] && python_version "$uv_py" >/dev/null 2>&1 && python_ge_311 "$uv_py"; then
+                PY=$uv_py
+                PY_PATH=$("$uv_py" -c 'import sys; print(sys.executable)') || return 1
+                return 0
+            fi
+        fi
+    fi
+    return 1
 }
 
 # Pick the shell rc file: zsh -> ~/.zshrc, bash -> ~/.bashrc, else ~/.profile.
@@ -418,7 +570,21 @@ fi
 [ -f "$RESOURCES_DIR/agent-run.py" ] || die "resources/agent-run.py not found next to install.sh"
 [ -d "$RESOURCES_DIR/agent_run" ] || die "resources/agent_run package not found next to install.sh"
 
-find_python 1 || die "python3 not found; install Python 3.11+ or pass --python"
+if ! find_python 1; then
+    if [ -n "$PYTHON_ARG" ] || [ -n "${PYTHON:-}" ]; then
+        die "Python 3.11 or newer is required (found ${OLD_PY_FOUND:-unknown}); pass --python with a newer interpreter"
+    fi
+    if [ "$NO_PYTHON_INSTALL" = 1 ]; then
+        die "Python 3.11 or newer is required (found ${OLD_PY_FOUND:-none}); install Python 3.11+ or omit --no-python-install"
+    fi
+    if try_install_python; then
+        if ! find_python 1; then
+            die "installed Python, but no Python 3.11+ interpreter was found"
+        fi
+    else
+        die "Python 3.11 or newer is required (found ${OLD_PY_FOUND:-none}); install Python 3.11+ (or pass --python CMD) and rerun install.sh"
+    fi
+fi
 
 if ! "$PY" -c 'import rich' >/dev/null 2>&1; then
     if [ "$NO_DEPS" = 1 ]; then

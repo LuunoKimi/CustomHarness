@@ -325,7 +325,7 @@ def cmd_help(agent: Agent, _arg: str) -> None:
     tool_note = "enabled" if agent.tools_active() else "disabled"
     rows = [
         ("Chat", "/help", "show this help"),
-        ("Chat", "/clear", "clear the conversation (alias: /reset)"),
+        ("Chat", "/clear", "clear the screen and conversation, then show the banner again (alias: /reset)"),
         ("Chat", "/undo", "remove the last user turn, including its tool calls"),
         ("Chat", "/retry", "regenerate the last reply (alias: /regenerate)"),
         ("Chat", "/exit", "quit the session (aliases: /quit, /bye)"),
@@ -345,7 +345,7 @@ def cmd_help(agent: Agent, _arg: str) -> None:
             "list models from the connected provider"
             + (f" ({agent.provider.label})" if agent.provider is not None else ""),
         ),
-        ("Model", "/model [name]", "show or switch the active model"),
+        ("Model", "/model [name]", "open the model picker or switch the active model"),
         ("Model", "/provider [name] [model]", "show providers, or switch/connect to one"),
         ("Model", "/pull <name>", "download an Ollama model, e.g. /pull qwen2.5:7b"),
         ("Agent", "/tools", f"list workspace tools ({tool_note})"),
@@ -670,6 +670,63 @@ def _provider_entries(agent: Agent, creds: AuthStore) -> list[MenuEntry]:
     return entries
 
 
+def _model_entries(agent: Agent, current: str = "") -> list[MenuEntry]:
+    entries: list[MenuEntry] = []
+    active = current or agent.model
+    for model in agent.models_cache or []:
+        bits: list[str] = []
+        if active and model.name == active:
+            bits.append("current")
+        if model.alias:
+            bits.append(f"alias {model.alias}")
+        meta = model.meta_line()
+        if meta:
+            bits.append(meta)
+        if model.context_length:
+            bits.append(f"{short_count(model.context_length)} ctx")
+        if model.capabilities:
+            bits.append(", ".join(model.capabilities))
+        if model.description:
+            bits.append(model.description)
+        entries.append(
+            MenuEntry(
+                label=model.label or model.name,
+                description=" · ".join(bits),
+                value=model.name,
+            )
+        )
+    return entries
+
+
+def _interactive_model(agent: Agent) -> None:
+    ui = agent.ui
+    if agent.provider is None:
+        ui.print_error("not connected — use /connect <provider> first")
+        return
+    try:
+        models = agent.refresh_models()
+    except ProviderError as exc:
+        models = agent.models_cache or []
+        if not models:
+            ui.print_error(str(exc))
+            return
+        ui.warn(f"could not refresh models: {exc}")
+    if not models:
+        ui.note("no models available — use /models or /pull <name>")
+        return
+    entries = _model_entries(agent, agent.model)
+    picked = select_item(
+        ui,
+        f"model · select model for {agent.provider.label}",
+        entries,
+        initial=agent.model or None,
+    )
+    if picked is None:
+        ui.note("model unchanged")
+        return
+    _set_model_for_provider(agent, agent.provider.name, picked)
+
+
 def _interactive_connect(agent: Agent) -> None:
     ui = agent.ui
     creds = AuthStore()
@@ -811,35 +868,18 @@ def _interactive_connect(agent: Agent) -> None:
     except OSError as exc:
         ui.warn(f"could not save credential: {exc}")
 
-    if agent.provider is not None and not agent.model and agent.models_cache:
-        model_entries: list[MenuEntry] = []
-        for model in agent.models_cache:
-            bits: list[str] = []
-            if model.alias:
-                bits.append(f"alias {model.alias}")
-            meta = model.meta_line()
-            if meta:
-                bits.append(meta)
-            if model.context_length:
-                bits.append(f"{short_count(model.context_length)} ctx")
-            if model.capabilities:
-                bits.append(", ".join(model.capabilities))
-            if model.description:
-                bits.append(model.description)
-            model_entries.append(
-                MenuEntry(
-                    label=model.label or model.name,
-                    description=" · ".join(bits),
-                    value=model.name,
-                )
-            )
+    if agent.provider is not None and agent.models_cache:
+        model_entries = _model_entries(agent, agent.model)
         picked = select_item(
             ui,
             f"connect · choose model for {spec.label}",
             model_entries,
+            initial=agent.model or None,
         )
         if picked is not None:
             _set_model_for_provider(agent, provider_name, picked)
+        elif agent.model:
+            ui.note(f"keeping model: {agent.model}")
         else:
             ui.note("no model selected — pick one later with /model")
 
@@ -851,11 +891,6 @@ def cmd_connect(agent: Agent, arg: str) -> None:
         if ui.live_enabled and editor_available():
             _interactive_connect(agent)
             return
-        if agent.provider is not None:
-            ui.note(
-                f"connected to {agent.provider.label} ({agent.provider.base_url}) — "
-                "/logout to disconnect, or pick another provider below"
-            )
         usage_grid = Table.grid(padding=(0, 2))
         usage_grid.add_column(style=MUTED, no_wrap=True)
         usage_grid.add_column()
@@ -1117,6 +1152,9 @@ def cmd_model(agent: Agent, arg: str) -> None:
     ui = agent.ui
     name = arg.strip()
     if not name:
+        if agent.provider is not None and ui.live_enabled and editor_available():
+            _interactive_model(agent)
+            return
         if agent.provider is None:
             ui.console.print(
                 Text.assemble(
@@ -1296,8 +1334,16 @@ def cmd_system(agent: Agent, arg: str) -> None:
 
 
 def cmd_clear(agent: Agent, _arg: str) -> None:
+    ui = agent.ui
     agent.clear()
-    agent.ui.ok("conversation cleared")
+    agent.last_reply_block = None
+    if ui.console.is_terminal:
+        ui.clear_screen()
+        ui.print_logo()
+        ui.console.print()
+        ui.console.print(agent.build_banner())
+        ui.console.print()
+    ui.ok("conversation cleared")
 
 
 def cmd_undo(agent: Agent, _arg: str) -> None:
@@ -2074,11 +2120,11 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/login", "alias for /connect"),
     ("/logout", "disconnect / manage saved credentials"),
     ("/disconnect", "alias for /logout"),
+    ("/model", "open the model picker or switch the active model"),
     ("/models", "list models from the connected provider"),
-    ("/model", "show or switch the active model"),
     ("/provider", "show providers, or switch to one"),
     ("/pull", "download an Ollama model"),
-    ("/clear", "clear the conversation"),
+    ("/clear", "clear the screen and conversation, show the banner again"),
     ("/undo", "remove the last user turn"),
     ("/retry", "regenerate the last reply"),
     ("/tools", "list workspace tools"),
@@ -2089,7 +2135,7 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/think", "request and display model thinking"),
     ("/options", "show or set generation options"),
     ("/stats", "show session and last-round stats"),
-    ("/history", "session picker: Enter loads, Ctrl+D twice deletes"),
+    ("/history", "session picker: loads provider/model, Ctrl+D twice deletes"),
     ("/tmp", "start a tmp chat session (not saved)"),
     ("/notmp", "disable tmp mode and save to history"),
     ("/update", "fetch the latest version from GitHub and update"),
@@ -2388,6 +2434,35 @@ def prompt_status_items(agent: Agent) -> list[tuple[str, str, str | None]]:
     if store is not None and store.temporary:
         items.append(("history", "tmp", YELLOW))
     return items
+
+
+_IMMEDIATE_DOCK_COMMANDS = {
+    "/connect",
+    "/login",
+    "/logout",
+    "/disconnect",
+    "/model",
+    "/models",
+    "/provider",
+    "/help",
+    "/stats",
+    "/mode",
+    "/think",
+    "/options",
+    "/tools",
+    "/skills",
+    "/jobs",
+    "/system",
+}
+
+
+def is_immediate_dock_command(text: str) -> bool:
+    """True for slash commands that are safe to run while a reply streams."""
+    parts = text.strip().split(maxsplit=1)
+    if not parts:
+        return False
+    name = _ALIASES.get(parts[0].lower(), parts[0].lower())
+    return name in _IMMEDIATE_DOCK_COMMANDS
 
 
 def handle_command(agent: Agent, text: str) -> bool:
