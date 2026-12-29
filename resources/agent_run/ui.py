@@ -81,18 +81,37 @@ class UI:
 
     def __init__(self, no_color: bool = False) -> None:
         extra: dict[str, Any] = {"color_system": None} if no_color else {}
-        # _environ={} stops Rich from honoring stale COLUMNS/LINES values and
-        # makes every render query the live terminal size instead.
+        # Hide stale COLUMNS/LINES from Rich so every render uses the live
+        # terminal size, but keep TERM, COLORTERM and NO_COLOR so Rich detects
+        # the real color system (truecolor / 256 / standard) and honors NO_COLOR.
+        environ = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("COLUMNS", "LINES")
+        }
         self.console = Console(
-            highlight=False, emoji=False, soft_wrap=False, _environ={}, **extra
+            highlight=False,
+            emoji=False,
+            soft_wrap=False,
+            _environ=environ,
+            **extra,
         )
         self.err_console = Console(
-            stderr=True, highlight=False, emoji=False, _environ={}, **extra
+            stderr=True,
+            highlight=False,
+            emoji=False,
+            soft_wrap=False,
+            _environ=environ,
+            **extra,
         )
         self.live_enabled = bool(
             self.console.is_terminal and not self.console.is_dumb_terminal
         )
-        self.use_color = self.console.color_system is not None and self.console.is_terminal
+        self.use_color = bool(
+            self.console.color_system is not None
+            and self.console.is_terminal
+            and not self.console.no_color
+        )
         # Rows reserved at the bottom by the persistent prompt dock while a
         # response is streaming; live previews must stay above this region.
         self.reserved_rows = 0
