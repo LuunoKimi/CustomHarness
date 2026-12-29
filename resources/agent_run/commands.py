@@ -358,8 +358,8 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         ("Session", "/stats", "show session and last-round stats"),
         (
             "Session",
-            "/history [list|tmp|notmp|saved|load|delete|save]",
-            "open the session picker (Enter loads, Ctrl+D twice deletes) · tmp uses /tmp · shortcuts: /tmp, /notmp",
+            "/history [list|show|tmp|notmp|saved|load|delete|save]",
+            "open the session picker (Enter loads and prints the chat, Ctrl+D twice deletes) · show prints one without loading · tmp uses /tmp",
         ),
         ("Session", "/update", "fetch the latest version from GitHub and update this install"),
         ("Session", "/save [path]", "save the conversation to JSON"),
@@ -1582,6 +1582,7 @@ def _interactive_history(agent: Agent, store: Any) -> None:
         f"loaded {record.id} — {len(agent.messages)} messages"
         f" from {record.path}{note}"
     )
+    agent.print_transcript()
 
 
 def cmd_history(agent: Agent, arg: str) -> None:
@@ -1749,6 +1750,31 @@ def cmd_history(agent: Agent, arg: str) -> None:
             f"loaded {record.id} — {len(agent.messages)} messages"
             f" from {record.path}{note}"
         )
+        agent.print_transcript()
+        return
+
+    if action in ("show", "view", "print", "cat"):
+        if not rest:
+            ui.print_error("usage: /history show <id|number>")
+            return
+        try:
+            record, payload = store.read_payload(rest)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            ui.print_error(str(exc))
+            return
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            ui.print_error(f"session {record.id} has no messages list")
+            return
+        shown = agent.print_transcript(
+            messages,
+            title=f"history · {record.id}",
+            note=record.title,
+            model=record.model or "",
+            provider=record.provider or "",
+        )
+        if not shown:
+            ui.note(f"session {record.id} has no user/assistant text to show")
         return
 
     if action in ("delete", "rm", "remove"):
@@ -1781,7 +1807,7 @@ def cmd_history(agent: Agent, arg: str) -> None:
         return
 
     ui.print_error(
-        "usage: /history [list|tmp|notmp|saved|load <id|#>|delete <id|#>|save [title]|new|current]"
+        "usage: /history [list|show <id|#>|tmp|notmp|saved|load <id|#>|delete <id|#>|save [title]|new|current]"
     )
 
 
@@ -1886,6 +1912,7 @@ def cmd_load(agent: Agent, arg: str) -> None:
         agent.history_store.start_new()
     agent.last_reply_block = None
     agent.ui.ok(f"loaded {len(agent.messages)} messages from {path}{note}")
+    agent.print_transcript()
 
 
 def _end_progress_pull() -> None:
@@ -2135,7 +2162,7 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/think", "request and display model thinking"),
     ("/options", "show or set generation options"),
     ("/stats", "show session and last-round stats"),
-    ("/history", "session picker: loads provider/model, Ctrl+D twice deletes"),
+    ("/history", "session picker: loads chat + provider/model, Ctrl+D twice deletes"),
     ("/tmp", "start a tmp chat session (not saved)"),
     ("/notmp", "disable tmp mode and save to history"),
     ("/update", "fetch the latest version from GitHub and update"),
@@ -2370,6 +2397,8 @@ def completion_candidates(agent: Agent, line: str) -> list[tuple[str, str]]:
         tokens = rest.split()
         actions = (
             "list",
+            "show",
+            "view",
             "tmp",
             "notmp",
             "saved",
@@ -2386,7 +2415,7 @@ def completion_candidates(agent: Agent, line: str) -> list[tuple[str, str]]:
                 for action in actions
                 if action.startswith(prefix)
             ]
-        if tokens[0].lower() in ("load", "open", "delete", "rm", "remove") and len(tokens) <= 2:
+        if tokens[0].lower() in ("load", "open", "show", "view", "print", "cat", "delete", "rm", "remove") and len(tokens) <= 2:
             prefix = tokens[1] if len(tokens) == 2 and not rest.endswith(" ") else ""
             store = agent.history_store
             if store is None:

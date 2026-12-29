@@ -360,12 +360,16 @@ class SessionHistory:
             return title_matches[0]
         raise ValueError(f"no saved session matches {raw!r}")
 
-    def load_into(self, agent: "Agent", query: str) -> tuple[SessionRecord, str]:
+    def read_payload(self, query: str) -> tuple[SessionRecord, dict[str, Any]]:
         record = self.find(query)
         data = self._read_data(record.path)
         payload = data.get("payload")
         if not isinstance(payload, dict):
             payload = data
+        return record, payload
+
+    def load_into(self, agent: "Agent", query: str) -> tuple[SessionRecord, str]:
+        record, payload = self.read_payload(query)
         note = agent.load_payload(payload)
         self.active_id = record.id
         self.created_at = record.created_at or _now_iso()

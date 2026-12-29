@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
@@ -56,6 +57,16 @@ from .ui import (
 )
 
 THINKING_COLLAPSED_LINES = 5
+
+_ATTACHED_FILES_RE = re.compile(r"\n*<attached_files>.*?</attached_files>", re.S)
+_ATTACHMENT_ERRORS_RE = re.compile(r"\n*<attachment_errors>.*?</attachment_errors>", re.S)
+
+
+def _visible_user_text(content: str) -> str:
+    """Strip injected attachment blocks from a user message for display."""
+    text = _ATTACHED_FILES_RE.sub("", content)
+    text = _ATTACHMENT_ERRORS_RE.sub("", text)
+    return text.strip()
 
 BASE_SYSTEM_PROMPT = """You are CustomHarness, a senior-level coding agent working inside the user's workspace.
 You turn ideas into working, verified changes — not plans or guesses.
@@ -432,8 +443,12 @@ class Agent:
         footer: Text | None = None,
         status: Text | None = None,
         expanded: bool = False,
+        header: RenderableType | None = None,
     ) -> RenderableType:
-        parts: list[RenderableType] = [Text(""), self.assistant_header()]
+        parts: list[RenderableType] = [
+            Text(""),
+            header if header is not None else self.assistant_header(),
+        ]
         if show_thinking and thinking:
             parts.append(thinking_header(active=False))
             body = Text()
@@ -1496,6 +1511,67 @@ class Agent:
         return rows
 
     # -- history operations ------------------------------------------------ #
+
+    def print_transcript(
+        self,
+        messages: list[Any] | None = None,
+        *,
+        title: str = "restored conversation",
+        note: str = "",
+        model: str | None = None,
+        provider: str | None = None,
+    ) -> int:
+        """Print the user and assistant text of a saved conversation.
+
+        Returns the number of displayed messages.  Tool calls, tool output,
+        and injected attachment contents are omitted.
+        """
+        ui = self.ui
+        source = self.messages if messages is None else messages
+        entries: list[tuple[str, str]] = []
+        for item in source:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            content = item.get("content")
+            if not isinstance(content, str):
+                continue
+            if role == "user":
+                text = _visible_user_text(content)
+                if text:
+                    entries.append(("user", text))
+            elif role == "assistant" and content.strip():
+                entries.append(("assistant", content))
+        if not entries:
+            return 0
+        ui.console.print()
+        head = Text()
+        head.append("⟲ ", style=f"bold {VIOLET}")
+        head.append(title, style=f"bold {ACCENT}")
+        noun = "message" if len(entries) == 1 else "messages"
+        head.append(f"  ·  {len(entries)} {noun}", style=MUTED)
+        if note:
+            head.append(f"  ·  {note}", style=MUTED)
+        ui.console.print(head)
+        header = assistant_header(
+            self.model if model is None else model,
+            (
+                (self.provider.name if self.provider is not None else None)
+                if provider is None
+                else provider
+            ),
+        )
+        for role, content in entries:
+            if role == "user":
+                ui.console.print()
+                ui.console.print(
+                    Text.assemble(("❯ ", f"bold {ACCENT}"), (content, ""))
+                )
+            else:
+                ui.console.print(
+                    self.build_reply_renderable("", content, False, header=header)
+                )
+        return len(entries)
 
     def undo(self) -> int:
         removed = 0

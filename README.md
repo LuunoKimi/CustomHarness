@@ -139,13 +139,14 @@ The dock’s input pauses briefly while tools/approval prompts run, then resumes
 
 ## Sessions and history
 
-Conversations are saved automatically after each turn to `~/.customharness/history/` (readable JSON snapshots). Loading a session restores its conversation, provider connection, endpoint, and model together. In a terminal, `/history` opens a session picker where Enter loads the highlighted session and **Ctrl+D twice** deletes it. `/history list` prints the table instead:
+Conversations are saved automatically after each turn to `~/.customharness/history/` (readable JSON snapshots). Loading a session restores its conversation, provider connection, endpoint, and model together and **reprints the saved user/model messages** so you can read the previous chat. In a terminal, `/history` opens a session picker where Enter loads and displays the highlighted session and **Ctrl+D twice** deletes it. `/history list` prints the table instead; `/history show <id or #>` prints a saved conversation without switching to it:
 
 | Command | What it does |
 | --- | --- |
 | `/history` | Open the session picker (Enter loads, Ctrl+D twice deletes) |
 | `/history list` | Show storage mode, the current session, and saved conversations |
-| `/history load <id or #>` | Resume a saved conversation from the list (prefixes work) |
+| `/history load <id or #>` | Resume a saved conversation from the list and reprint its user/model messages (prefixes work) |
+| `/history show <id or #>` | Print a saved conversation's user/model messages without loading it |
 | `/history delete <id or #>` | Delete a saved conversation |
 | `/history save [title]` | Save the current conversation immediately, with an optional title |
 | `/history new` | Start a fresh session |
