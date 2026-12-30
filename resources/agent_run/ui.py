@@ -15,7 +15,6 @@ from rich.segment import Segment
 from rich.style import Style
 from rich.text import Text
 
-from . import __version__
 
 # --------------------------------------------------------------------------- #
 # Palette (Tokyo Night-ish; Rich downgrades automatically on limited terminals)
@@ -201,6 +200,15 @@ class UI:
             except Exception:
                 pass
 
+    def logo_rows(self) -> int:
+        """Number of terminal rows the gradient block-letter banner occupies."""
+        from .brand import load_brand
+
+        banner = load_brand().banner
+        lines = logo_lines(banner)
+        logo_w = max(cell_len(line) for line in lines)
+        return 1 if self.console.width < logo_w + 6 else len(lines)
+
     def print_logo(self, center: bool = True) -> int:
         """Print the gradient block-letter banner (or a compact fallback).
 
@@ -222,8 +230,6 @@ class UI:
             return " " * max(0, (width - content_width) // 2)
 
         printed = 0
-        self.console.print(Text(""))
-        printed += 1
         if width < logo_w + 6:
             # One-line gradient wordmark for narrow terminals or long banners.
             label = " ".join(banner.split()) or brand.name
@@ -249,25 +255,24 @@ class UI:
                         text.append(ch, style=_gradient_color(idx / denom))
                 self.console.print(text)
                 printed += 1
-
-        tag_body = Text()
-        tag_body.append("◆ ", style=f"bold {VIOLET}")
-        tag_body.append("coding agent platform", style=MUTED)
-        tag_body.append("  ·  ", style=MUTED)
-        tag_body.append(f"V{__version__}", style=f"bold {ACCENT}")
-        if cell_len(tag_body.plain) > width:
-            tag_body.truncate(max(4, width), overflow="ellipsis")
-        tag = Text(
-            indent_for(cell_len(tag_body.plain)),
-            no_wrap=True,
-            overflow="ellipsis",
-        )
-        tag.append_text(tag_body)
-        self.console.print(Text(""))
-        printed += 1
-        self.console.print(tag)
-        printed += 1
         return printed
+
+    def print_landing_title(self, box_rows: int) -> int:
+        """Print the landing title centered in the terminal.
+
+        ``box_rows`` is the height of the centered input + details block that
+        follows the title. Returns the 1-based terminal row where the landing
+        input box should start.
+        """
+        title_rows = self.logo_rows()
+        height = terminal_size((80, 24))[1]
+        total = title_rows + 1 + max(1, int(box_rows))
+        top_pad = max(0, (height - total) // 2)
+        for _ in range(top_pad):
+            self.console.print()
+        printed = self.print_logo(center=True)
+        self.console.print()
+        return top_pad + printed + 2
 
 
 # --------------------------------------------------------------------------- #

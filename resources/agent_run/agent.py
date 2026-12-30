@@ -264,6 +264,30 @@ class Agent:
             self.mode, self.mode
         )
 
+    def landing_purpose(self) -> str:
+        """Short description of what this agent is set up to do."""
+        if not self.tools_enabled or self.mode == "read-only":
+            return "Read-only reviewer"
+        if self.mode == "auto":
+            return "Autonomous builder"
+        return "Build planner"
+
+    def landing_details(self) -> list[tuple[str, str]]:
+        """Key/value details shown in the attached landing info box."""
+        provider = "not connected"
+        if self.provider is not None:
+            provider = self.provider.label or self.provider.name
+        return [
+            ("purpose", self.landing_purpose()),
+            ("model", self.model or "no model"),
+            ("provider", provider),
+            ("directory", str(self.workspace)),
+        ]
+
+    def landing_box_height(self) -> int:
+        # top border + input row + divider + detail rows + bottom border
+        return 4 + len(self.landing_details())
+
     def set_mode(self, mode: str) -> bool:
         if mode not in ("ask", "auto", "read-only"):
             return False
@@ -521,9 +545,9 @@ class Agent:
         if self.ui.console.is_terminal:
             if not self.no_clear:
                 self.ui.clear_screen()
-            printed = self.ui.print_logo(center=True)
-            self.ui.console.print()
-            self.ui.landing_top_row = printed + 2
+            self.ui.landing_top_row = self.ui.print_landing_title(
+                self.landing_box_height()
+            )
             self.landing_mode = True
         try:
             ended_by_eof = repl(self, interactive)

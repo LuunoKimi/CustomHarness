@@ -1627,9 +1627,7 @@ def cmd_clear(agent: Agent, _arg: str) -> None:
     agent.last_reply_block = None
     if ui.console.is_terminal:
         ui.clear_screen()
-        printed = ui.print_logo(center=True)
-        ui.console.print()
-        ui.landing_top_row = printed + 2
+        ui.landing_top_row = ui.print_landing_title(agent.landing_box_height())
         agent.landing_mode = True
         return
     ui.ok("conversation cleared")
@@ -3051,6 +3049,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
                     glyph = "❯" if not buf else "…"
                     try:
                         if use_editor:
+                            show_landing = landing_prompt and not buf
                             line = edit_line(
                                 glyph,
                                 ui,
@@ -3062,7 +3061,10 @@ def repl(agent: Agent, interactive: bool) -> bool:
                                 thinking_toggle=agent.toggle_thinking,
                                 notifier=notifier,
                                 initial_text=draft if not buf else "",
-                                landing=landing_prompt and not buf,
+                                landing=show_landing,
+                                landing_details=(
+                                    agent.landing_details() if show_landing else ()
+                                ),
                             )
                         else:
                             prompt_text = ui.styled_prompt(glyph) if interactive else ""

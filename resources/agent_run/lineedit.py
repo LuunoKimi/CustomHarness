@@ -37,7 +37,7 @@ from rich.cells import cell_len
 from rich.color import Color, ColorSystem
 
 from . import __version__ as _PACKAGE_VERSION
-from .ui import ACCENT, GUTTER, MUTED, VIOLET, UI, terminal_size
+from .ui import ACCENT, GUTTER, MUTED, TEXT, VIOLET, UI, terminal_size
 
 DEFAULT_VERSION_LABEL = f"V{_PACKAGE_VERSION}"
 
@@ -524,6 +524,25 @@ def _pad_right(text: str, width: int) -> str:
     return text + " " * pad if pad > 0 else text
 
 
+def _truncate_left(text: str, width: int) -> str:
+    """Cut the start of text to fit ``width`` cells, keeping the tail."""
+    if width <= 0:
+        return ""
+    if cell_len(text) <= width:
+        return text
+    if width == 1:
+        return "…"
+    kept: list[str] = []
+    used = 0
+    for ch in reversed(text):
+        w = cell_len(ch)
+        if used + w > width - 1:
+            break
+        kept.append(ch)
+        used += w
+    return "…" + "".join(reversed(kept))
+
+
 def _visible_width(text: str) -> int:
     """Width of a single ANSI-styled row after stripping SGR sequences."""
     return cell_len(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text))
@@ -759,6 +778,7 @@ class _Editor:
         thinking_toggle: Callable[[], bool] | None = None,
         notifier: Callable[[], Sequence[Any]] | None = None,
         landing: bool = False,
+        landing_details: Sequence[tuple[str, str]] | None = None,
     ) -> None:
         self.term = term
         self.ui = ui
@@ -771,6 +791,7 @@ class _Editor:
         self.thinking_toggle = thinking_toggle
         self.notifier = notifier
         self.landing = landing
+        self.landing_details = list(landing_details or ())
         self._thinking_hit: tuple[int, int] | None = None
         self._resized = False
         self._placeholder_plain = "Type a message or /command to start…"
@@ -803,6 +824,7 @@ class _Editor:
         )
         self._accent = _color_code(ACCENT, ui, bold=True)
         self._muted = _color_code(MUTED, ui)
+        self._text = _color_code(TEXT, ui)
         self._gutter = _color_code(GUTTER, ui)
         self._version_code = _color_code(VIOLET, ui, bold=True)
 
@@ -1186,7 +1208,7 @@ class _Editor:
         return rendered, cursor_row, cursor_col
 
     def _render_landing(self, width: int) -> tuple[list[str], int, int, int, int]:
-        """Render the centered landing input box and its cursor position.
+        """Render the centered landing input + attached details box.
 
         Returns ``(rows, cursor_row, cursor_col, left, box_width)`` where row
         and column are zero-based coordinates within the rendered rows.
@@ -1211,12 +1233,41 @@ class _Editor:
                 row = _truncate_ansi(row, inner_w)
             fitted.append(row)
 
+        details = list(self.landing_details)
+        label_w = max((cell_len(str(label)) for label, _ in details), default=0)
+        detail_rows: list[str] = []
+        for label, value in details:
+            label_text = str(label)
+            value_text = str(value)
+            label_plain = label_text + " " * max(0, label_w - cell_len(label_text))
+            sep = "  "
+            room = max(0, inner_w - label_w - cell_len(sep))
+            if label_text.lower() in ("directory", "workspace", "path"):
+                value_fit = _truncate_left(value_text, room)
+            else:
+                value_fit = _truncate(value_text, room)
+            label_styled = (
+                self._muted + label_plain + RESET if self._muted else label_plain
+            )
+            value_styled = (
+                self._text + value_fit + RESET if self._text else value_fit
+            )
+            row = label_styled + sep + value_styled
+            visible = _visible_width(row)
+            if visible < inner_w:
+                row += " " * (inner_w - visible)
+            elif visible > inner_w:
+                row = _truncate_ansi(row, inner_w)
+            detail_rows.append(row)
+
         left = max(0, (width - box_w) // 2)
         pad = " " * left
         top_rule = "╭" + "─" * (box_w - 2) + "╮"
+        middle_rule = "├" + "─" * (box_w - 2) + "┤"
         bottom_rule = "╰" + "─" * (box_w - 2) + "╯"
         if self._gutter:
             top_rule = self._gutter + top_rule + RESET
+            middle_rule = self._gutter + middle_rule + RESET
             bottom_rule = self._gutter + bottom_rule + RESET
             wall = self._gutter + "│" + RESET
         else:
@@ -1224,6 +1275,10 @@ class _Editor:
         rows = [pad + top_rule]
         for row in fitted:
             rows.append(pad + wall + " " + row + " " + wall)
+        if detail_rows:
+            rows.append(pad + middle_rule)
+            for row in detail_rows:
+                rows.append(pad + wall + " " + row + " " + wall)
         rows.append(pad + bottom_rule)
 
         cursor_row += 1
@@ -1298,14 +1353,21 @@ class _Editor:
         self.draw()
 
     def _render_menu(
-        self, width: int, height: int, base_count: int
+        self,
+        width: int,
+        height: int,
+        base_count: int,
+        room_override: int | None = None,
     ) -> tuple[list[str], int]:
         if self.menu_mode is None:
             return [], 0
         entries = self.menu_entries
 
         # Leave room for the header, footer hint, and a little breathing room.
-        room = max(1, height - base_count - 3)
+        if room_override is None:
+            room = max(1, height - base_count - 3)
+        else:
+            room = max(1, room_override)
         max_visible = max(1, min(len(entries), 9, room)) if entries else 1
         hint = (
             "↑↓ move · Enter run · Tab insert · Esc close · type to filter"
@@ -1331,7 +1393,13 @@ class _Editor:
         if self.landing:
             base_rows, cursor_row, cursor_col, left, box_w = self._render_landing(width)
             base_count = len(base_rows)
-            menu_rows, shown = self._render_menu(box_w, height, base_count)
+            box_bottom = self.top_row + base_count - 1
+            # Keep the palette below the box without pushing the centered
+            # landing block upward (header + hint take two rows).
+            menu_room = max(1, height - box_bottom - 2)
+            menu_rows, shown = self._render_menu(
+                box_w, height, base_count, room_override=menu_room
+            )
             menu_rows = [" " * left + row for row in menu_rows]
             menu_count = len(menu_rows)
             all_rows = base_rows + menu_rows
@@ -1393,6 +1461,16 @@ class _Editor:
 
         if self.landing:
             crow = top + cursor_row
+            bottom_row = top + total - 1
+            if bottom_row < height and self.version_label:
+                version = self.version_label
+                vcol = max(1, width - cell_len(version) + 1)
+                styled = (
+                    self._version_code + version + RESET
+                    if self._version_code
+                    else version
+                )
+                out.append(f"\x1b[{height};{vcol}H{styled}")
         else:
             # cursor sits inside the prompt input row (below menu + top rule)
             crow = top + menu_count + 1 + cursor_row
@@ -1565,6 +1643,7 @@ def edit_line(
     notifier: Callable[[], Sequence[Any]] | None = None,
     initial_text: str = "",
     landing: bool = False,
+    landing_details: Sequence[tuple[str, str]] | None = None,
 ) -> str | None:
     """Read one line with the inline menu editor.
 
@@ -1585,6 +1664,7 @@ def edit_line(
         thinking_toggle=thinking_toggle,
         notifier=notifier,
         landing=landing,
+        landing_details=landing_details,
     )
     if initial_text:
         editor.set_text(initial_text)
