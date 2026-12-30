@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  /settings                    settings page: theme, approval mode, thinking, model, connection\n"
             "  /logout                       disconnect/credentials picker (alias: /disconnect)\n"
             "  /model                        open the model picker (works even when a model is selected)\n"
-            "  /clear                        clear the screen and conversation, then show the banner again\n"
+            "  /clear                        clear the screen and conversation, return to the landing view\n"
             "  /history                      session picker (Enter loads chat + provider/model, prints transcript; Ctrl+D twice deletes)\n"
             "  /update                       fetch the latest version from GitHub and update this install\n"
             "  !<shell command>              run a shell command directly in the workspace\n"

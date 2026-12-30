@@ -125,6 +125,7 @@ class UI:
         self.dock_status_items = None
         self.dock_command_entries = None
         self.run_manual_shell = None
+        self.landing_top_row: int | None = None
 
     def set_theme(self, name: str) -> Any:
         """Switch the active palette and return the selected Theme."""
@@ -200,48 +201,73 @@ class UI:
             except Exception:
                 pass
 
-    def print_logo(self) -> None:
-        """Print the gradient block-letter banner (or a compact fallback)."""
+    def print_logo(self, center: bool = True) -> int:
+        """Print the gradient block-letter banner (or a compact fallback).
+
+        Returns the number of lines printed so callers can anchor the landing
+        input box directly beneath the title without relying on terminal
+        cursor-position reports.
+        """
         from .brand import load_brand
 
         brand = load_brand()
         banner = brand.banner
         lines = logo_lines(banner)
         logo_w = max(cell_len(line) for line in lines)
+        width = self.console.width
+
+        def indent_for(content_width: int) -> str:
+            if not center:
+                return "  "
+            return " " * max(0, (width - content_width) // 2)
+
+        printed = 0
         self.console.print(Text(""))
-        if self.console.width < logo_w + 6:
+        printed += 1
+        if width < logo_w + 6:
             # One-line gradient wordmark for narrow terminals or long banners.
             label = " ".join(banner.split()) or brand.name
-            room = max(4, self.console.width - 6)
+            room = max(4, width - 6)
             if len(label) > room:
                 label = label[: room - 1] + "…"
-            title = Text("  ")
+            title = Text(indent_for(cell_len(label) + 2))
             title.append("◆ ", style=f"bold {VIOLET}")
             denom = max(len(label) - 1, 1)
             for idx, ch in enumerate(label):
                 title.append(ch, style=f"bold {_gradient_color(idx / denom)}")
             self.console.print(title)
+            printed += 1
         else:
             denom = max(logo_w - 1, 1)
+            pad = indent_for(logo_w)
             for line in lines:
-                text = Text("  ")
+                text = Text(pad)
                 for idx, ch in enumerate(line):
                     if ch == " ":
                         text.append(" ")
                     else:
                         text.append(ch, style=_gradient_color(idx / denom))
                 self.console.print(text)
-        from .theme import ACTIVE_THEME
+                printed += 1
 
-        tag = Text("  ")
-        tag.append("◆ ", style=f"bold {VIOLET}")
-        tag.append("coding agent platform", style=MUTED)
-        tag.append("  ·  ", style=MUTED)
-        tag.append(f"V{__version__}", style=f"bold {ACCENT}")
-        tag.append("  ·  ", style=MUTED)
-        tag.append(f"theme {ACTIVE_THEME.name}", style=MUTED)
+        tag_body = Text()
+        tag_body.append("◆ ", style=f"bold {VIOLET}")
+        tag_body.append("coding agent platform", style=MUTED)
+        tag_body.append("  ·  ", style=MUTED)
+        tag_body.append(f"V{__version__}", style=f"bold {ACCENT}")
+        if cell_len(tag_body.plain) > width:
+            tag_body.truncate(max(4, width), overflow="ellipsis")
+        tag = Text(
+            indent_for(cell_len(tag_body.plain)),
+            no_wrap=True,
+            overflow="ellipsis",
+        )
+        tag.append_text(tag_body)
         self.console.print(Text(""))
+        printed += 1
         self.console.print(tag)
+        printed += 1
+        return printed
 
 
 # --------------------------------------------------------------------------- #

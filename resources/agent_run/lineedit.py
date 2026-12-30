@@ -524,6 +524,11 @@ def _pad_right(text: str, width: int) -> str:
     return text + " " * pad if pad > 0 else text
 
 
+def _visible_width(text: str) -> int:
+    """Width of a single ANSI-styled row after stripping SGR sequences."""
+    return cell_len(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text))
+
+
 _COLOR_SYSTEMS = {
     "truecolor": ColorSystem.TRUECOLOR,
     "256": ColorSystem.EIGHT_BIT,
@@ -753,6 +758,7 @@ class _Editor:
         thinking_region: Callable[[], tuple[int, int | None, int | None] | None] | None = None,
         thinking_toggle: Callable[[], bool] | None = None,
         notifier: Callable[[], Sequence[Any]] | None = None,
+        landing: bool = False,
     ) -> None:
         self.term = term
         self.ui = ui
@@ -764,8 +770,10 @@ class _Editor:
         self.thinking_region = thinking_region
         self.thinking_toggle = thinking_toggle
         self.notifier = notifier
+        self.landing = landing
         self._thinking_hit: tuple[int, int] | None = None
         self._resized = False
+        self._placeholder_plain = "Type a message or /command to start…"
 
         self.chars: list[str] = []
         self.cursor = 0
@@ -1177,6 +1185,51 @@ class _Editor:
         rendered = ["".join(parts) for parts in rows]
         return rendered, cursor_row, cursor_col
 
+    def _render_landing(self, width: int) -> tuple[list[str], int, int, int, int]:
+        """Render the centered landing input box and its cursor position.
+
+        Returns ``(rows, cursor_row, cursor_col, left, box_width)`` where row
+        and column are zero-based coordinates within the rendered rows.
+        """
+        box_w = max(12, min(width - 4, 72))
+        inner_w = max(1, box_w - 4)
+        input_rows, cursor_row, cursor_col = self._render_input(inner_w)
+        if not self.chars:
+            avail = max(0, inner_w - self._prompt_w)
+            if avail > 0:
+                placeholder = _truncate(self._placeholder_plain, avail)
+                if self._muted:
+                    placeholder = self._muted + placeholder + RESET
+                input_rows[0] += placeholder
+
+        fitted: list[str] = []
+        for row in input_rows:
+            visible = _visible_width(row)
+            if visible < inner_w:
+                row += " " * (inner_w - visible)
+            elif visible > inner_w:
+                row = _truncate_ansi(row, inner_w)
+            fitted.append(row)
+
+        left = max(0, (width - box_w) // 2)
+        pad = " " * left
+        top_rule = "╭" + "─" * (box_w - 2) + "╮"
+        bottom_rule = "╰" + "─" * (box_w - 2) + "╯"
+        if self._gutter:
+            top_rule = self._gutter + top_rule + RESET
+            bottom_rule = self._gutter + bottom_rule + RESET
+            wall = self._gutter + "│" + RESET
+        else:
+            wall = "│"
+        rows = [pad + top_rule]
+        for row in fitted:
+            rows.append(pad + wall + " " + row + " " + wall)
+        rows.append(pad + bottom_rule)
+
+        cursor_row += 1
+        cursor_col = left + 2 + cursor_col
+        return rows, cursor_row, cursor_col, left, box_w
+
     def _rule(self, width: int) -> str:
         line = "─" * max(1, width)
         if self._gutter:
@@ -1275,18 +1328,26 @@ class _Editor:
 
     def draw(self) -> None:
         width, height = self._size()
-        input_rows, cursor_row, cursor_col = self._render_input(width)
-        self.input_rows = len(input_rows)
-        # top rule, prompt input, bottom rule, status line (model/usage/context/tokens)
-        base_rows = (
-            [self._rule(width)]
-            + input_rows
-            + [self._rule(width), self._render_status(width)]
-        )
-        base_count = len(base_rows)
-        menu_rows, shown = self._render_menu(width, height, base_count)
-        menu_count = len(menu_rows)
-        all_rows = menu_rows + base_rows
+        if self.landing:
+            base_rows, cursor_row, cursor_col, left, box_w = self._render_landing(width)
+            base_count = len(base_rows)
+            menu_rows, shown = self._render_menu(box_w, height, base_count)
+            menu_rows = [" " * left + row for row in menu_rows]
+            menu_count = len(menu_rows)
+            all_rows = base_rows + menu_rows
+        else:
+            input_rows, cursor_row, cursor_col = self._render_input(width)
+            self.input_rows = len(input_rows)
+            # top rule, prompt input, bottom rule, status line (model/usage/context/tokens)
+            base_rows = (
+                [self._rule(width)]
+                + input_rows
+                + [self._rule(width), self._render_status(width)]
+            )
+            base_count = len(base_rows)
+            menu_rows, shown = self._render_menu(width, height, base_count)
+            menu_count = len(menu_rows)
+            all_rows = menu_rows + base_rows
         total = len(all_rows)
 
         top = self.top_row
@@ -1298,8 +1359,12 @@ class _Editor:
         self.top_row = top
 
         self.menu_shown = shown
-        # Menu rows sit directly above the top rule: header, entries, hint.
-        self.menu_top = top + 1 if menu_rows else 0
+        if self.landing:
+            # The command palette sits just below the centered input box.
+            self.menu_top = top + base_count + 1 if menu_rows else 0
+        else:
+            # Menu rows sit directly above the top rule: header, entries, hint.
+            self.menu_top = top + 1 if menu_rows else 0
         self._update_thinking_hit(height)
 
         out: list[str] = []
@@ -1326,8 +1391,11 @@ class _Editor:
             out.append(row)
             out.append("\x1b[K")
 
-        # cursor sits inside the prompt input row (below menu + top rule)
-        crow = top + menu_count + 1 + cursor_row
+        if self.landing:
+            crow = top + cursor_row
+        else:
+            # cursor sits inside the prompt input row (below menu + top rule)
+            crow = top + menu_count + 1 + cursor_row
         ccol = cursor_col + 1
         if ccol > width:
             crow += 1
@@ -1375,12 +1443,15 @@ class _Editor:
         self._resized = False
         self._close_menu()
         width, height = self._size()
-        _rows, cursor_row, _cursor_col = self._render_input(width)
-        position = self.term.query_cursor(0.2)
-        if position is not None:
-            self.top_row = max(1, min(height, position[0] - 1 - cursor_row))
-        else:
+        if self.landing:
             self.top_row = max(1, min(self.top_row, height))
+        else:
+            _rows, cursor_row, _cursor_col = self._render_input(width)
+            position = self.term.query_cursor(0.2)
+            if position is not None:
+                self.top_row = max(1, min(height, position[0] - 1 - cursor_row))
+            else:
+                self.top_row = max(1, min(self.top_row, height))
         self.term.write(f"\x1b[{self.top_row};1H\x1b[J")
         self.draw()
 
@@ -1389,7 +1460,13 @@ class _Editor:
     def run(self) -> str | None:
         width, height = self._size()
         position = self.term.query_cursor(0.25)
-        self.top_row = position[0] if position is not None else max(1, height - 1)
+        fallback = getattr(self.ui, "landing_top_row", None)
+        if position is not None:
+            self.top_row = position[0]
+        elif self.landing and fallback:
+            self.top_row = max(1, int(fallback))
+        else:
+            self.top_row = max(1, height - 1)
         previous_winch: Any = None
         winch_installed = False
         if hasattr(signal, "SIGWINCH"):
@@ -1433,6 +1510,10 @@ class _Editor:
                 action, payload = result
                 if action == "submit":
                     self._close_menu()
+                    if self.landing and not payload.strip():
+                        self.set_text("")
+                        self.draw()
+                        continue
                     self.draw()
                     self._remember(payload)
                     self._finish_prompt(payload)
@@ -1483,6 +1564,7 @@ def edit_line(
     thinking_toggle: Callable[[], bool] | None = None,
     notifier: Callable[[], Sequence[Any]] | None = None,
     initial_text: str = "",
+    landing: bool = False,
 ) -> str | None:
     """Read one line with the inline menu editor.
 
@@ -1502,6 +1584,7 @@ def edit_line(
         thinking_region=thinking_region,
         thinking_toggle=thinking_toggle,
         notifier=notifier,
+        landing=landing,
     )
     if initial_text:
         editor.set_text(initial_text)

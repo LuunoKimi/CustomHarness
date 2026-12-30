@@ -14,12 +14,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from rich import box
 from rich.console import Group, RenderableType
 from rich.live import Live
 from rich.markdown import Markdown
-from rich.panel import Panel
-from rich.table import Table
 from rich.text import Text
 
 from .config import Config
@@ -33,7 +30,6 @@ from .tools import MUTATING_TOOLS, ToolResult, Tools, tool_summary
 from .ui import (
     ACCENT,
     CODE_THEME,
-    CYAN,
     GREEN,
     GUTTER,
     MUTED,
@@ -51,7 +47,6 @@ from .ui import (
     collapse_lines,
     output_header,
     short_count,
-    think_short,
     thinking_header,
     tool_call_line,
     tool_color,
@@ -188,6 +183,7 @@ class Agent:
         self.last_step_count: int = 0
         self.last_reply_block: dict[str, Any] | None = None
         self.history_store: SessionHistory | None = None
+        self.landing_mode: bool = True
         self._history_warned = False
         self._refresh_model_info()
 
@@ -339,165 +335,6 @@ class Agent:
         if not line.plain.strip():
             line.append("done", style="dim")
         return line
-
-    def build_banner(self) -> Panel:
-        from .theme import ACTIVE_THEME
-
-        info = self.model_info
-        title = Text()
-        title.append("✦ ", style=f"bold {VIOLET}")
-        if self.provider is None:
-            title.append("open session", style=f"bold {YELLOW}")
-            subtitle = Text(
-                "not connected — use /connect <provider> or /login", style=MUTED
-            )
-            model_name = Text(
-                "(no model)", style=MUTED, no_wrap=True, overflow="ellipsis"
-            )
-            model_meta = Text("idle", style=MUTED, no_wrap=True, overflow="ellipsis")
-        else:
-            title.append(self.provider.label, style=f"bold {ACCENT}")
-            subtitle = Text(self.provider.base_url, style=MUTED)
-            model_name = Text(
-                self.model or "(no model)",
-                style=f"bold {TEXT}" if self.model else MUTED,
-                no_wrap=True,
-                overflow="ellipsis",
-            )
-            if info is not None and info.meta_line():
-                meta_bits = info.meta_line()
-            elif self.model:
-                meta_bits = self.provider.name
-            else:
-                meta_bits = "pick one with /model"
-            model_meta = Text(
-                meta_bits, style=MUTED, no_wrap=True, overflow="ellipsis"
-            )
-        head = Table.grid(expand=True)
-        head.add_column(ratio=1)
-        head.add_column(justify="right")
-        head.add_row(Group(title, subtitle), Group(model_name, model_meta))
-
-        ctx = self.context_window()
-        branch = detect_git_branch(self.workspace)
-        workspace_text = str(self.workspace) + (f"  ({branch})" if branch else "")
-        if not self.tools_enabled:
-            tools_text = "disabled"
-            tools_color = MUTED
-        elif self.provider is None:
-            tools_text = f"{len(self.tools.names())} ready"
-            tools_color = CYAN
-        else:
-            tools_text = (
-                f"{len(self.tools.names())} enabled"
-                if self.tools_active()
-                else "disabled"
-            )
-            tools_color = CYAN if self.tools_active() else MUTED
-        mode_text = self.mode_label()
-        mode_color = {
-            "ask": YELLOW,
-            "auto": GREEN,
-            "read-only": CYAN,
-        }.get(self.mode, TEXT)
-        meta = Table.grid(expand=True, padding=(0, 1))
-        meta.add_column(no_wrap=True, style=MUTED)
-        meta.add_column(ratio=1)
-        meta.add_column(no_wrap=True, style=MUTED)
-        meta.add_column(ratio=1)
-        meta.add_row(
-            Text("model", style=MUTED),
-            Text(
-                self.model or "(none)",
-                style=f"bold {TEXT}" if self.model else MUTED,
-                no_wrap=True,
-                overflow="ellipsis",
-            ),
-            Text("thinking", style=MUTED),
-            Text(
-                think_short(self.think),
-                style=GREEN if self.think is True else (MUTED if self.think is False else TEXT),
-            ),
-        )
-        meta.add_row(
-            Text("workspace", style=MUTED),
-            Text(workspace_text, no_wrap=True, overflow="ellipsis", style=TEXT),
-            Text("mode", style=MUTED),
-            Text(mode_text, style=mode_color),
-        )
-        meta.add_row(
-            Text("context", style=MUTED),
-            Text(short_count(ctx) if ctx else "unknown", style=TEXT),
-            Text("tools", style=MUTED),
-            Text(tools_text, style=tools_color),
-        )
-        history_text = "disabled"
-        history_color = MUTED
-        if self.history_store is not None:
-            store = self.history_store
-            if store.temporary:
-                history_text = f"tmp · {store.temp_root} (removed on exit)"
-                history_color = YELLOW
-            else:
-                history_text = f"auto-saved · {store.root}"
-                history_color = MUTED
-        meta.add_row(
-            Text("theme", style=MUTED),
-            Text(
-                f"{ACTIVE_THEME.name} · {ACTIVE_THEME.label}",
-                style=ACCENT,
-                no_wrap=True,
-                overflow="ellipsis",
-            ),
-            Text("history", style=MUTED),
-            Text(
-                history_text,
-                style=history_color,
-                no_wrap=True,
-                overflow="ellipsis",
-            ),
-        )
-
-        tips = Text()
-        if self.provider is None:
-            tip_items = [
-                ("/connect", "connect"),
-                ("/settings", "theme"),
-                ("/help", "commands"),
-                ("Tab", "completes"),
-                ("Ctrl+D", "quits"),
-            ]
-        else:
-            tip_items = [
-                ("/help", "commands"),
-                ("/settings", "theme"),
-                ("@", "files"),
-                ("!", "shell"),
-                ("Tab", "completes"),
-                ("Ctrl+T", "thinking"),
-                ("Ctrl+D", "quits"),
-            ]
-        for index, (key, description) in enumerate(tip_items):
-            if index:
-                tips.append("  ·  ", style=GUTTER)
-            tips.append(key, style=f"bold {ACCENT}")
-            tips.append(" " + description, style=MUTED)
-
-        body = Group(
-            head,
-            Text(""),
-            meta,
-            Text(""),
-            tips,
-        )
-        return Panel(
-            body,
-            box=box.ROUNDED,
-            border_style=GUTTER,
-            title=f"[bold {ACCENT}] session [/]",
-            title_align="left",
-            padding=(1, 2),
-        )
 
     def build_reply_renderable(
         self,
@@ -684,10 +521,10 @@ class Agent:
         if self.ui.console.is_terminal:
             if not self.no_clear:
                 self.ui.clear_screen()
-            self.ui.print_logo()
+            printed = self.ui.print_logo(center=True)
             self.ui.console.print()
-            self.ui.console.print(self.build_banner())
-            self.ui.console.print()
+            self.ui.landing_top_row = printed + 2
+            self.landing_mode = True
         try:
             ended_by_eof = repl(self, interactive)
             if interactive and ended_by_eof:

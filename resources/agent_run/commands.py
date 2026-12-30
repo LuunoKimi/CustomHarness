@@ -331,7 +331,7 @@ def cmd_help(agent: Agent, _arg: str) -> None:
     tool_note = "enabled" if agent.tools_active() else "disabled"
     rows = [
         ("Chat", "/help", "show this help"),
-        ("Chat", "/clear", "clear the screen and conversation, then show the banner again (alias: /reset)"),
+        ("Chat", "/clear", "clear the screen and conversation, returning to the landing view (alias: /reset)"),
         ("Chat", "/undo", "remove the last user turn, including its tool calls"),
         ("Chat", "/retry", "regenerate the last reply (alias: /regenerate)"),
         ("Chat", "/exit", "quit the session (aliases: /quit, /bye)"),
@@ -1627,10 +1627,11 @@ def cmd_clear(agent: Agent, _arg: str) -> None:
     agent.last_reply_block = None
     if ui.console.is_terminal:
         ui.clear_screen()
-        ui.print_logo()
+        printed = ui.print_logo(center=True)
         ui.console.print()
-        ui.console.print(agent.build_banner())
-        ui.console.print()
+        ui.landing_top_row = printed + 2
+        agent.landing_mode = True
+        return
     ui.ok("conversation cleared")
 
 
@@ -2438,7 +2439,7 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/model", "open the model picker or switch the active model"),
     ("/provider", "show providers, or switch to one"),
     ("/pull", "download an Ollama model"),
-    ("/clear", "clear the screen and conversation, show the banner again"),
+    ("/clear", "clear the screen and conversation, return to the landing view"),
     ("/undo", "remove the last user turn"),
     ("/retry", "regenerate the last reply"),
     ("/tools", "list workspace tools"),
@@ -3035,6 +3036,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
     pending: list[str] = []
     try:
         while True:
+            landing_prompt = bool(getattr(agent, "landing_mode", False))
             if pending:
                 text = pending.pop(0)
                 agent.last_reply_block = None
@@ -3060,6 +3062,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
                                 thinking_toggle=agent.toggle_thinking,
                                 notifier=notifier,
                                 initial_text=draft if not buf else "",
+                                landing=landing_prompt and not buf,
                             )
                         else:
                             prompt_text = ui.styled_prompt(glyph) if interactive else ""
@@ -3107,6 +3110,8 @@ def repl(agent: Agent, interactive: bool) -> bool:
                 text = "\n".join(buf).strip()
                 if not text:
                     continue
+            if landing_prompt:
+                agent.landing_mode = False
             if text.startswith("!"):
                 run_manual_command(agent, text[1:])
                 continue

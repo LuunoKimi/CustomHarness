@@ -2,7 +2,7 @@
 
 **CustomHarness** (default command `agent-run`) is a fully user-customisable, Rich-powered terminal coding agent with streaming output, selectable CLI themes, tool approvals, background jobs, subagents, skills, and `@file` mentions. Works with local Ollama models and hosted platforms (OpenAI, Anthropic, OpenRouter, Gemini, DeepSeek, Groq, Mistral, xAI, Together, Fireworks, Perplexity, LM Studio) as well as any custom OpenAI-compatible API.
 
-At install time you pick the command name it runs under (for example `kaliAgent`) and the block-letter banner shown at startup (for example `KALI AGENT`). Change either later with `<command> --customize` (`-c`).
+At install time you pick the command name it runs under (for example `kaliAgent`) and the block-letter banner shown in the startup landing title (for example `KALI AGENT`). Change either later with `<command> --customize` (`-c`).
 
 ## Requirements
 
@@ -103,7 +103,7 @@ Inside the agent:
 /connect <provider> [model]   connect or switch provider (alias /login)
 /connect custom my-model --base-url http://127.0.0.1:8000/v1
 /model [name]                 open the centered model picker, or switch directly to a model name
-/clear                        clear the screen and conversation, then show the banner again (keeps provider/model)
+/clear                        clear the screen and conversation, returning to the landing view (keeps provider/model)
 /settings                     settings page: theme, approval mode, thinking, model, connection
 /mode [ask|auto|read-only]    pick or set the approval mode for edits and commands
 /think [auto|on|off]          pick or set model reasoning
@@ -113,6 +113,8 @@ Inside the agent:
 !ls                           run a shell command directly in the workspace (manual shell escape)
 /help                         all commands; /exit or Ctrl+D quits
 ```
+
+Startup shows a minimal landing view: the centered gradient title (`coding agent platform · version`) with one centered input box directly beneath it. Type a message, `!command`, or `/command` (such as `/connect`, `/model`, or `/help`) into that box to start the session; the first submission replaces the landing box with the normal transcript and bottom prompt. No provider, workspace, context, history, or tool banner is shown before the session starts — those details live in `/settings`, `/stats`, and the prompt status line. `/clear` resets the conversation and returns to the landing view.
 
 Prefix any input with `!` to run it as a shell command in the workspace without sending it to the model — for example `!git status`, `!ls -la`, or `!pytest -q`. The command inherits your terminal, works with continuations, and reports its exit status below its output. During a model response, `!command` runs immediately with captured output, while the model keeps working.
 
@@ -147,7 +149,7 @@ CustomHarness ships with a real CLI theme system. Pick a palette in `/settings` 
 | `matrix` | Phosphor green terminal with vivid contrast |
 | `amber` | Warm monochrome amber for a classic terminal feel |
 
-Inside the session, `/settings` opens a centered settings page; choose **Theme** to open the searchable palette picker. `/settings theme <name>` (and the legacy `/theme <name>`) switches instantly and saves the choice to `~/.config/agent-run/theme.json`; `/settings theme list` (or `/theme list`) prints the palette table with swatches. Aliases such as `tokyo`, `cat`, `neon`, `hacker`, and `crt` work too. Switching recolors the prompt, status line, dialogs, tool cards, thinking blocks, Markdown code highlighting, and the startup banner without restarting. Use `--theme NAME` for a one-run override or set `CUSTOMHARNESS_THEME`; `NO_COLOR` still disables color output.
+Inside the session, `/settings` opens a centered settings page; choose **Theme** to open the searchable palette picker. `/settings theme <name>` (and the legacy `/theme <name>`) switches instantly and saves the choice to `~/.config/agent-run/theme.json`; `/settings theme list` (or `/theme list`) prints the palette table with swatches. Aliases such as `tokyo`, `cat`, `neon`, `hacker`, and `crt` work too. Switching recolors the landing title and input box, prompt, status line, dialogs, tool cards, thinking blocks, and Markdown code highlighting without restarting. Use `--theme NAME` for a one-run override or set `CUSTOMHARNESS_THEME`; `NO_COLOR` still disables color output.
 
 Every part of the transcript has its own visual language:
 
@@ -158,7 +160,7 @@ Every part of the transcript has its own visual language:
 - **File reads** — line numbers are aligned and colored like an editor gutter next to the content.
 - **Web search** — results render as numbered cards with a violet marker, cyan URL, and muted snippet.
 - **Web fetch, grep, glob/list, subagents, and job output** — category-aware previews highlight URLs/headers, `path:line:` matches, directory entries, subagent session IDs, and clipped output counts.
-- **Banner and prompt** — the startup banner shows provider/endpoint, model, workspace and git branch, thinking mode, tools, context window, active theme, history mode, and quick shortcuts; the persistent prompt dock shows model/usage/context/tokens and the version badge.
+- **Landing and prompt** — the startup landing is just the centered title and a centered single input box, with no session or context banner. Once a session starts, the prompt shows model/usage/context/tokens and the version badge (with `/settings`, `/stats`, `/help`, and the status line carrying the detailed metadata); the persistent prompt dock keeps the same input box editable while the model streams and tools run.
 - **Modal dialogs** — `/model`, `/connect`, `/disconnect`, `/mode`, `/think`, `/settings`, `/history`, and masked inputs open in a centered pop-up over a dimmed backdrop. Arrow keys and the mouse move through options, and the bottom action row shows `esc close` (dimmed `esc`, bright `close`) that can also be clicked or focused with the arrow keys. Panels adapt to terminal resizes.
 
 Themes live in `resources/agent_run/theme.py` and expose semantic tokens (`accent`, `violet`, `cyan`, `green`, `yellow`, `red`, `muted`, `gutter`, `think_gutter`, `text`, `code_theme`, and a logo `gradient`). Add a palette there to make it selectable everywhere. Rendering primitives live in `resources/agent_run/ui.py`.
@@ -169,7 +171,7 @@ Themes live in `resources/agent_run/theme.py` and expose semantic tokens (`accen
 - `/model` (with no arguments) opens the same centered searchable model picker for the connected provider, with the current model highlighted — even when a model is already selected. `/model <name>` still switches directly. `/models` was merged into `/model` and removed.
 - `/settings` opens the settings page with Theme, Approval mode, Thinking, Model, and Connection. Theme switching lives here; changing an option returns to the updated settings page.
 - `/mode` and `/think` without arguments open centered option pickers for `ask`/`auto`/`read-only` and `auto`/`on`/`off`.
-- `/clear` (or `/reset`) clears the whole screen and conversation, then prints the logo and banner again like a fresh start while keeping the connected provider and model.
+- `/clear` (or `/reset`) clears the whole screen and conversation, then returns to the centered landing title and input box like a fresh start while keeping the connected provider and model.
 - `/logout` or `/disconnect` opens the centered connection/credentials picker. Selecting the active connection or a saved credential disconnects it; **Ctrl+D twice** on an entry permanently deletes its saved credential (and logs out if it is active).
 - In `/connect`, **Ctrl+D twice** on a provider in the picker deletes its saved credential without connecting.
 - Every modal has a bottom action row with `esc close` (`esc` dimmed, `close` bright white) that can be clicked or selected with the arrow keys. Pickers support Esc/Ctrl+C to close, type-to-filter, single-click selection, mouse wheel, and bracketed paste. Existing argument forms like `/connect openai gpt-4o` still work.
@@ -191,7 +193,7 @@ Conversations are saved automatically after each turn to `~/.customharness/histo
 | `/history notmp` or `/notmp` | Disable tmp mode and save under `~/.customharness/history/`, migrating the current tmp session |
 | `/history saved` | Alias for returning to persistent history and migrating the current tmp session |
 
-The status line shows `history tmp` while tmp mode is active, and the banner shows the active history location. You can override the storage folder with `CUSTOMHARNESS_HISTORY_DIR` (or the base folder with `CUSTOMHARNESS_HOME`). The `/save` and `/load` commands still work for explicit JSON files.
+The status line shows `history tmp` while tmp mode is active. You can override the storage folder with `CUSTOMHARNESS_HISTORY_DIR` (or the base folder with `CUSTOMHARNESS_HOME`). The `/save` and `/load` commands still work for explicit JSON files.
 
 ## Updating
 
