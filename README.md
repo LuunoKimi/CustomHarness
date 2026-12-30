@@ -125,11 +125,11 @@ While a response is running — including while tools are executing — the prom
 
 - type a normal message and press Enter — it is queued, shown in the prompt status (`queued 1`), and sent to the model automatically as soon as the current task finishes;
 - type `!command` and press Enter — it runs immediately and its output appears above the dock while the model continues;
-- type `/` — a polished slash-command palette opens above the dock, filters as you type, and supports ↑/↓, Page Up/Page Down, mouse wheel/click, Tab to insert, Enter to run, and Esc to dismiss exactly like the idle prompt;
-- type a UI slash command such as `/connect` or `/model` — its picker opens immediately, then the dock and live response resume; conversation-changing commands are queued for the next turn;
+- type `/` — a polished slash-command palette opens above the dock, filters as you type, shows a no-match state instead of vanishing, ranks exact matches first, and supports ↑/↓, Page Up/Page Down, mouse wheel/click, Tab to insert, Enter to run, and Esc to dismiss exactly like the idle prompt;
+- type a UI slash command such as `/connect` or `/model` — its picker opens immediately, then the dock and live response resume; conversation-changing commands are queued for the next turn in the same order they were typed alongside queued messages;
 - keep editing or leave a draft — unfinished input is preserved and restored into the next prompt.
 
-The dock palette reserves its own rows above the prompt, scrolls transcript output up instead of erasing it, and adapts the live preview height while open. Both the idle editor and the dock share the same command-palette renderer (`agent_run/lineedit.py`), so labels, descriptions, exact-match priority, header counts, and control hints stay identical everywhere.
+Provider streaming runs on a worker thread, so dock commands, shell escapes, and immediate slash commands are drained every ~50 ms even while waiting for a slow model's first token. The dock palette reserves its own rows above the prompt, scrolls transcript output up instead of erasing it, keeps its state across terminal resizes, clears its rows on dismissal, and adapts the live preview height while open. Both the idle editor and the dock share the same command-palette renderer (`agent_run/lineedit.py`), so labels, descriptions, exact-match priority, header counts, and control hints stay identical everywhere. Enter recognizes return, newline, application-keypad (`ESC O M`), and xterm (`ESC [ 13 ~`) encodings.
 
 The dock’s input pauses briefly while tools/approval prompts run, then resumes automatically.
 

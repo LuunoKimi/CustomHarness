@@ -184,8 +184,9 @@ class PromptDock:
         return self._command_entries
 
     def _menu_lines(self) -> list[str]:
-        if self._menu_mode != "command" or not self._menu_entries:
+        if self._menu_mode != "command":
             return []
+        query, _cursor = self._input_text()
         rows, shown, scroll = render_command_menu(
             self.ui,
             self._menu_entries,
@@ -195,6 +196,7 @@ class PromptDock:
             self._max_menu_entries(),
             title="Slash commands",
             hint="↑↓ move · Enter run · Tab insert · Esc close · type to filter",
+            query=query,
         )
         self._menu_scroll = scroll
         self._menu_shown = shown
@@ -241,7 +243,10 @@ class PromptDock:
                 seq.append(f"\x1b[{old_scroll};1H" + "\n" * delta)
             seq.append("\x1b[r")
             seq.append(f"\x1b[1;{new_scroll}r")
-            for row in range(new_scroll + 1, self.height + 1):
+            # On shrink, the old menu rows become part of the output scroll
+            # region; clear them too so a dismissed palette leaves no ghosts.
+            clear_from = min(old_scroll, new_scroll) + 1
+            for row in range(clear_from, self.height + 1):
                 seq.append(f"\x1b[{row};1H\x1b[2K")
             self.dock_rows = new_rows
             self.scroll_bottom = new_scroll
@@ -285,13 +290,18 @@ class PromptDock:
         text, _cursor = self._input_text()
         with self._input_lock:
             suppressed = self._menu_suppressed
-        entries = command_menu_matches(
-            self._all_command_entries(), text, suppressed
-        )
-        if not entries:
+        if (
+            suppressed == text
+            or not text.startswith("/")
+            or " " in text
+            or "\t" in text
+        ):
             if self._menu_mode is not None:
                 self._close_command_menu()
             return
+        entries = command_menu_matches(
+            self._all_command_entries(), text, suppressed
+        )
         open_now = False
         with self._input_lock:
             if self._menu_mode != "command":
@@ -307,8 +317,10 @@ class PromptDock:
                     self._menu_index = 0
                     self._menu_scroll = 0
                 self._menu_entries = entries
-                if self._menu_index >= len(entries):
+                if entries and self._menu_index >= len(entries):
                     self._menu_index = len(entries) - 1
+                elif not entries:
+                    self._menu_index = 0
         if open_now:
             reserve = 2 + self._max_menu_entries()
             self._menu_reserve = reserve
@@ -351,8 +363,24 @@ class PromptDock:
                     with self._input_lock:
                         self._shell_commands.append(command)
             elif text.startswith("/") and not text.startswith("//"):
-                with self._input_lock:
-                    self._commands.append(text)
+                try:
+                    from .commands import is_immediate_dock_command
+
+                    immediate = is_immediate_dock_command(text)
+                except Exception:
+                    immediate = True
+                if immediate:
+                    with self._input_lock:
+                        self._commands.append(text)
+                else:
+                    # Deferred commands share the ordered message queue so a
+                    # slash command typed before a message still runs first.
+                    queue = getattr(self.ui, "dock_queue", None)
+                    if isinstance(queue, list):
+                        queue.append(text)
+                    else:
+                        with self._input_lock:
+                            self._commands.append(text)
             else:
                 queue = getattr(self.ui, "dock_queue", None)
                 if isinstance(queue, list):
@@ -375,6 +403,16 @@ class PromptDock:
         with self._input_lock:
             if self._menu_mode != "command" or not self._menu_entries:
                 return False
+            menu_top = self._menu_top
+            shown = self._menu_shown
+        if menu_top <= 0:
+            return False
+        # Only react to pointer events over the palette itself (header through
+        # footer); wheel/click events elsewhere belong to the terminal/input.
+        block_top = menu_top - 1
+        block_bottom = menu_top + shown
+        if not (block_top <= key.y <= block_bottom):
+            return False
         if key.button == 64:  # wheel up
             self._move_menu(-1)
             self._redraw_light()
@@ -383,9 +421,9 @@ class PromptDock:
             self._move_menu(1)
             self._redraw_light()
             return True
-        if key.button == 0 and self._menu_top > 0:
-            offset = key.y - self._menu_top
-            if 0 <= offset < self._menu_shown:
+        if key.button == 0 and shown > 0:
+            offset = key.y - menu_top
+            if 0 <= offset < shown:
                 with self._input_lock:
                     index = self._menu_scroll + offset
                     if not (0 <= index < len(self._menu_entries)):
@@ -515,12 +553,16 @@ class PromptDock:
         if size is None:
             return
         width, height = size
-        if width < 20 or height < self.dock_rows + 4:
+        if width < 20 or height < DOCK_ROWS + 4:
             return
         if width == self.width and height == self.height:
             return
         old_rows = self.dock_rows
         old_top = self.scroll_bottom + 1
+        text, _cursor = self._input_text()
+        with self._input_lock:
+            suppressed = self._menu_suppressed
+            menu_was_open = self._menu_mode is not None
         self._cancel_menu_state()
         self.width = width
         self.height = height
@@ -542,6 +584,12 @@ class PromptDock:
             seq.append(self._full_sequence())
             seq.append("\x1b8")
             self._write_raw("".join(seq))
+        # Keep the palette open across a resize when it was open before.
+        if menu_was_open and suppressed != text and text.startswith("/"):
+            with self._input_lock:
+                self._menu_suppressed = suppressed
+            self._refresh_command_menu()
+            self._redraw_light()
 
     # -- writer wrappers --------------------------------------------------- #
 
@@ -793,6 +841,13 @@ class PromptDock:
             selected = self._selected_menu_value()
             self._submit_text(selected)
             return
+
+    def refresh(self) -> None:
+        """Redraw the dock and palette after external queue changes."""
+        if self._active:
+            redraw = getattr(self, "_redraw_light", None)
+            if callable(redraw):
+                redraw()
 
     def set_background_callback(self, callback: Any) -> Any:
         """Install the Ctrl+B callback used while a foreground command runs."""

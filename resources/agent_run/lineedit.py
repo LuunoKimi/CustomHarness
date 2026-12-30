@@ -106,6 +106,7 @@ _CSI_KEYS: dict[str, str] = {
     "H": "home",
     "F": "end",
     "Z": "shift-tab",
+    "M": "enter",  # SS3 application-keypad Enter (ESC O M)
 }
 
 _TILDE_KEYS: dict[str, str] = {
@@ -116,6 +117,7 @@ _TILDE_KEYS: dict[str, str] = {
     "3": "delete",
     "5": "pgup",
     "6": "pgdn",
+    "13": "enter",  # xterm-style Enter (ESC [ 13 ~)
 }
 
 
@@ -563,16 +565,38 @@ def render_command_menu(
     *,
     title: str = "Slash commands",
     hint: str = "↑↓ move · Enter run · Tab insert · Esc close · type to filter",
+    query: str = "",
 ) -> tuple[list[str], int, int]:
     """Render a command palette as ANSI rows (header, entries, footer hint).
 
     Returns ``(rows, shown_count, scroll_offset)``. The header and footer make
     the menu read as one surface in both the idle editor and the live dock.
+    With no matching entries the palette stays visible with a no-match row so
+    the input does not jump around and Enter still submits the typed line.
     """
     entries = list(entries)
-    if not entries:
-        return [], 0, 0
     total = len(entries)
+    accent = _color_code(ACCENT, ui, bold=True)
+    muted = _color_code(MUTED, ui)
+    rows: list[str] = []
+    noun = "match" if total == 1 else "matches"
+    if accent:
+        header = accent + "  ◆ " + title + RESET
+    else:
+        header = "  ◆ " + title
+    header += muted + f"  ·  {total} {noun}" + RESET if muted else f"  ·  {total} {noun}"
+    rows.append(_truncate_ansi(header, width) if width > 0 else "")
+
+    if not entries:
+        token = query.strip() or "/"
+        message = f"  No matching commands for {token} · Enter submits it as typed"
+        message = _truncate(message, width)
+        rows.append(muted + message + RESET if muted else message)
+        empty_hint = "  Esc close · Backspace edit · type / to list all commands"
+        empty_hint = _truncate(empty_hint, width)
+        rows.append(muted + empty_hint + RESET if muted else empty_hint)
+        return rows, 0, 0
+
     max_visible = max(1, int(max_visible))
     max_visible = min(total, max_visible)
     index = max(0, min(index, total - 1))
@@ -583,20 +607,8 @@ def render_command_menu(
         scroll = index - max_visible + 1
     scroll = max(0, min(scroll, max(0, total - max_visible)))
     visible = entries[scroll : scroll + max_visible]
-
-    accent = _color_code(ACCENT, ui, bold=True)
-    muted = _color_code(MUTED, ui)
     label_width = max((cell_len(entry.label) for entry in entries), default=0)
     label_width = min(label_width, max(4, min(18, width // 3)))
-
-    rows: list[str] = []
-    noun = "match" if total == 1 else "matches"
-    if accent:
-        header = accent + "  ◆ " + title + RESET
-    else:
-        header = "  ◆ " + title
-    header += muted + f"  ·  {total} {noun}" + RESET if muted else f"  ·  {total} {noun}"
-    rows.append(_truncate_ansi(header, width) if width > 0 else "")
 
     for offset, entry in enumerate(visible):
         row_index = scroll + offset
@@ -837,9 +849,6 @@ class _Editor:
             entries = command_menu_matches(
                 self.command_entries, line, self.menu_suppressed
             )
-            if not entries:
-                self._close_menu()
-                return
             if self.menu_mode != "command" or self.command_prefix != line:
                 self.command_prefix = line
                 self.menu_entries = entries
@@ -848,8 +857,10 @@ class _Editor:
                 self.menu_mode = "command"
             else:
                 self.menu_entries = entries
-                if self.menu_index >= len(entries):
+                if entries and self.menu_index >= len(entries):
                     self.menu_index = len(entries) - 1
+                elif not entries:
+                    self.menu_index = 0
             return
         if (
             self._at_token()
@@ -898,6 +909,8 @@ class _Editor:
 
     def _handle_tab(self) -> None:
         if self.menu_mode == "command":
+            if not self.menu_entries:
+                return
             entry = self.menu_entries[self.menu_index]
             self.set_text(entry.value + " ")
             self._close_menu()
@@ -928,14 +941,18 @@ class _Editor:
         self.menu_suppressed = None
 
     def _handle_mouse(self, key: Key) -> str | None:
-        if self.menu_mode is not None and self.menu_entries:
+        if self.menu_mode is not None and self.menu_entries and self.menu_top > 0:
+            block_top = self.menu_top - 1
+            block_bottom = self.menu_top + self.menu_shown
+            if not (block_top <= key.y <= block_bottom):
+                return None
             if key.button == 64:  # wheel up
                 self._move_menu(-1)
                 return None
             if key.button == 65:  # wheel down
                 self._move_menu(1)
                 return None
-            if key.button == 0 and self.menu_top > 0:
+            if key.button == 0:
                 offset = key.y - self.menu_top
                 if 0 <= offset < self.menu_shown:
                     index = self.menu_scroll + offset
@@ -1206,13 +1223,13 @@ class _Editor:
     def _render_menu(
         self, width: int, height: int, base_count: int
     ) -> tuple[list[str], int]:
-        if self.menu_mode is None or not self.menu_entries:
+        if self.menu_mode is None:
             return [], 0
         entries = self.menu_entries
 
         # Leave room for the header, footer hint, and a little breathing room.
         room = max(1, height - base_count - 3)
-        max_visible = max(1, min(len(entries), 9, room))
+        max_visible = max(1, min(len(entries), 9, room)) if entries else 1
         hint = (
             "↑↓ move · Enter run · Tab insert · Esc close · type to filter"
             if self.menu_mode == "command"
@@ -1227,6 +1244,7 @@ class _Editor:
             max_visible,
             title="Slash commands" if self.menu_mode == "command" else "Files & completions",
             hint=hint,
+            query=self.text if self.menu_mode == "command" else "",
         )
         self.menu_scroll = scroll
         return rows, shown
@@ -1243,7 +1261,8 @@ class _Editor:
         )
         base_count = len(base_rows)
         menu_rows, shown = self._render_menu(width, height, base_count)
-        all_rows = base_rows + menu_rows
+        menu_count = len(menu_rows)
+        all_rows = menu_rows + base_rows
         total = len(all_rows)
 
         top = self.top_row
@@ -1255,7 +1274,8 @@ class _Editor:
         self.top_row = top
 
         self.menu_shown = shown
-        self.menu_top = top + base_count + 1 if menu_rows else 0
+        # Menu rows sit directly above the top rule: header, entries, hint.
+        self.menu_top = top + 1 if menu_rows else 0
         self._update_thinking_hit(height)
 
         out: list[str] = []
@@ -1282,8 +1302,8 @@ class _Editor:
             out.append(row)
             out.append("\x1b[K")
 
-        # cursor sits inside the prompt input row (below the top rule)
-        crow = top + 1 + cursor_row
+        # cursor sits inside the prompt input row (below menu + top rule)
+        crow = top + menu_count + 1 + cursor_row
         ccol = cursor_col + 1
         if ccol > width:
             crow += 1

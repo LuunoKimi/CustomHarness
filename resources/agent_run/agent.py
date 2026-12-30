@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import queue
 import re
 import sys
 import threading
@@ -786,9 +787,12 @@ class Agent:
         immediate = [text for text in commands if is_immediate_dock_command(text)]
         deferred = [text for text in commands if not is_immediate_dock_command(text)]
         if deferred:
-            queue = getattr(self.ui, "dock_queue", None)
-            if isinstance(queue, list):
-                queue.extend(deferred)
+            pending = getattr(self.ui, "dock_queue", None)
+            if isinstance(pending, list):
+                pending.extend(deferred)
+            refresh = getattr(dock, "refresh", None)
+            if callable(refresh):
+                refresh()
         if not immediate:
             return
         stopped = False
@@ -962,12 +966,42 @@ class Agent:
                 live = None
                 preview = None
 
+        # Consume the provider stream in a worker thread so the main loop can
+        # keep draining dock commands even while the model is slow to yield
+        # the next token (or before the first token arrives).
+        stream_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def _produce_stream() -> None:
+            try:
+                for item in stream:
+                    stream_queue.put(("event", item))
+            except BaseException as exc:  # delivered to the main thread below
+                stream_queue.put(("error", exc))
+            else:
+                stream_queue.put(("end", None))
+
+        producer = threading.Thread(
+            target=_produce_stream,
+            name="agent-run-stream",
+            daemon=True,
+        )
+        producer.start()
+
         self._drain_dock_commands(live)
         self._drain_dock_shell_commands(live)
         try:
-            for event in stream:
+            while True:
                 self._drain_dock_commands(live)
                 self._drain_dock_shell_commands(live)
+                try:
+                    tag, payload = stream_queue.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if tag == "end":
+                    break
+                if tag == "error":
+                    raise payload
+                event = payload
                 kind = event.get("type")
                 if kind == "thinking":
                     text = event.get("text") or ""
