@@ -889,8 +889,8 @@ class Agent:
                     for note in notes:
                         self.ui.console.print(note)
                 turn = self._stream_assistant()
-                self._drain_dock_commands()
                 self._drain_dock_shell_commands()
+                self._drain_dock_commands()
                 if turn.error is not None or turn.interrupted:
                     return
                 if not turn.tool_calls:
@@ -898,8 +898,8 @@ class Agent:
                 self.last_step_count = step
                 for call in turn.tool_calls:
                     self._execute_tool(call)
-                self._drain_dock_commands()
                 self._drain_dock_shell_commands()
+                self._drain_dock_commands()
             if not self.silent:
                 self.ui.warn(
                     f"stopped after {self.max_steps} tool steps — send another message to continue"
@@ -968,17 +968,43 @@ class Agent:
 
         # Consume the provider stream in a worker thread so the main loop can
         # keep draining dock commands even while the model is slow to yield
-        # the next token (or before the first token arrives).
-        stream_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        # the next token (or before the first token arrives). The bounded queue
+        # applies backpressure while an immediate command or shell escape owns
+        # the screen, and the stop event lets the worker exit cleanly on
+        # interrupt/error without racing stream.close() from the main thread.
+        stream_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=256)
+        stop_stream = threading.Event()
+        producer_done = threading.Event()
+
+        def _put_stream_message(message: tuple[str, Any]) -> bool:
+            while not stop_stream.is_set():
+                try:
+                    stream_queue.put(message, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
+            return False
 
         def _produce_stream() -> None:
             try:
-                for item in stream:
-                    stream_queue.put(("event", item))
-            except BaseException as exc:  # delivered to the main thread below
-                stream_queue.put(("error", exc))
-            else:
-                stream_queue.put(("end", None))
+                iterator = iter(stream)
+                while not stop_stream.is_set():
+                    try:
+                        item = next(iterator)
+                    except StopIteration:
+                        break
+                    except BaseException as exc:  # delivered to the main thread
+                        if not stop_stream.is_set():
+                            _put_stream_message(("error", exc))
+                        return
+                    if not _put_stream_message(("event", item)):
+                        return
+                else:
+                    return
+                if not stop_stream.is_set():
+                    _put_stream_message(("end", None))
+            finally:
+                producer_done.set()
 
         producer = threading.Thread(
             target=_produce_stream,
@@ -987,12 +1013,12 @@ class Agent:
         )
         producer.start()
 
-        self._drain_dock_commands(live)
-        self._drain_dock_shell_commands(live)
         try:
+            self._drain_dock_shell_commands(live)
+            self._drain_dock_commands(live)
             while True:
-                self._drain_dock_commands(live)
                 self._drain_dock_shell_commands(live)
+                self._drain_dock_commands(live)
                 try:
                     tag, payload = stream_queue.get(timeout=0.05)
                 except queue.Empty:
@@ -1059,12 +1085,17 @@ class Agent:
         except Exception as exc:  # defensive: never crash the REPL from a provider bug
             error = f"{type(exc).__name__}: {exc}"
         finally:
-            close = getattr(stream, "close", None)
-            if close is not None:
-                try:
-                    close()
-                except Exception:
-                    pass
+            stop_stream.set()
+            producer.join(timeout=0.1)
+            # Only close from here once the worker has exited; calling close()
+            # while a generator is executing raises and races the iterator.
+            if not producer.is_alive():
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    try:
+                        close()
+                    except Exception:
+                        pass
 
         elapsed = time.monotonic() - started
         content = "".join(content_parts)

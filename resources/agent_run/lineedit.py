@@ -269,12 +269,28 @@ class _Terminal:
             if second == ord("["):
                 return self._parse_csi()
             if second == ord("O"):
-                if not self._ensure(3, time.monotonic() + SEQ_TIMEOUT):
-                    del buf[0]
-                    return Key("esc")
-                code = chr(buf[2])
-                del buf[:3]
-                return Key(_CSI_KEYS.get(code, "unknown"))
+                deadline = time.monotonic() + SEQ_TIMEOUT
+                while True:
+                    final_index = None
+                    for index in range(2, len(buf)):
+                        byte = buf[index]
+                        if 0x40 <= byte <= 0x7E:
+                            final_index = index
+                            break
+                        if not (0x20 <= byte <= 0x3F):
+                            del buf[: index + 1]
+                            return Key("unknown")
+                    if final_index is not None:
+                        break
+                    if not self._ensure(len(buf) + 1, deadline):
+                        del buf[0]
+                        return Key("esc")
+                final = chr(buf[final_index])
+                params = bytes(buf[2:final_index]).decode("ascii", "replace")
+                del buf[: final_index + 1]
+                if final == "M":
+                    return Key("enter")
+                return Key(_CSI_KEYS.get(final, "unknown"))
             # Alt+key (or stray ESC): report Esc and keep the next byte.
             del buf[0]
             return Key("esc")
@@ -354,6 +370,8 @@ class _Terminal:
                         y=y,
                     )
             del buf[:total]
+            if final == "M" and not params:
+                return Key("enter")
             return Key("unknown")
 
         if final == "R":  # stray cursor position report
@@ -362,7 +380,13 @@ class _Terminal:
 
         del buf[:total]
         if final == "~":
+            if params and params.split(";")[-1] == "13":
+                return Key("enter")  # xterm modifyOtherKeys Enter
             return Key(_TILDE_KEYS.get(params, "unknown"))
+        if final == "u":
+            if params.split(";")[0] == "13":
+                return Key("enter")  # kitty CSI-u Enter
+            return Key("unknown")
         return Key(_CSI_KEYS.get(final, "unknown"))
 
     def _parse_paste(self) -> Key:

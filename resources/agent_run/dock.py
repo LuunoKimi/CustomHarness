@@ -116,6 +116,7 @@ class PromptDock:
         self._menu_reserve = 0
         self._mouse_on = False
         self._command_entries: list[MenuEntry] | None = None
+        self._resize_pending = False
 
         self._orig_stdout: Any = None
         self._orig_stderr: Any = None
@@ -321,11 +322,21 @@ class PromptDock:
                     self._menu_index = len(entries) - 1
                 elif not entries:
                     self._menu_index = 0
+        reserve = (
+            3
+            if not entries
+            else 2 + min(len(entries), self._max_menu_entries())
+        )
         if open_now:
-            reserve = 2 + self._max_menu_entries()
             self._menu_reserve = reserve
             self._apply_dock_rows(DOCK_ROWS + reserve)
+        elif self._menu_mode == "command" and reserve != self._menu_reserve:
+            self._menu_reserve = reserve
+            self._apply_dock_rows(DOCK_ROWS + reserve)
+        if entries:
             self._enable_mouse()
+        else:
+            self._disable_mouse()
 
     def _after_edit(self) -> None:
         self._menu_suppressed = None
@@ -553,13 +564,22 @@ class PromptDock:
         if size is None:
             return
         width, height = size
-        if width < 20 or height < DOCK_ROWS + 4:
+        if width < 20 or height < DOCK_ROWS + 6:
+            self._resize_pending = True
             return
-        if width == self.width and height == self.height:
+        if (
+            width == self.width
+            and height == self.height
+            and not self._resize_pending
+        ):
             return
+        self._resize_pending = False
         old_rows = self.dock_rows
         old_top = self.scroll_bottom + 1
         text, _cursor = self._input_text()
+        saved_menu_index = self._menu_index
+        saved_menu_scroll = self._menu_scroll
+        saved_menu_prefix = self._menu_prefix
         with self._input_lock:
             suppressed = self._menu_suppressed
             menu_was_open = self._menu_mode is not None
@@ -584,11 +604,18 @@ class PromptDock:
             seq.append(self._full_sequence())
             seq.append("\x1b8")
             self._write_raw("".join(seq))
-        # Keep the palette open across a resize when it was open before.
+        # Keep the palette open across a resize when it was open before,
+        # preserving the highlighted command and scroll position.
         if menu_was_open and suppressed != text and text.startswith("/"):
             with self._input_lock:
                 self._menu_suppressed = suppressed
             self._refresh_command_menu()
+            with self._input_lock:
+                if self._menu_mode == "command" and self._menu_entries:
+                    last = len(self._menu_entries) - 1
+                    self._menu_index = max(0, min(saved_menu_index, last))
+                    self._menu_scroll = max(0, saved_menu_scroll)
+                    self._menu_prefix = saved_menu_prefix
             self._redraw_light()
 
     # -- writer wrappers --------------------------------------------------- #
