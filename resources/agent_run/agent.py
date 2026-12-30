@@ -264,29 +264,31 @@ class Agent:
             self.mode, self.mode
         )
 
-    def landing_purpose(self) -> str:
-        """Short description of what this agent is set up to do."""
-        if not self.tools_enabled or self.mode == "read-only":
-            return "Read-only reviewer"
-        if self.mode == "auto":
-            return "Autonomous builder"
-        return "Build planner"
+    def landing_agent_name(self) -> str:
+        """Agent role shown on the landing screen.
 
-    def landing_details(self) -> list[tuple[str, str]]:
-        """Key/value details shown in the attached landing info box."""
+        Build mode can edit files and run commands; Plan mode (read-only or
+        tools disabled) can only plan and never execute mutating tools.
+        """
+        if not self.tools_enabled or self.mode == "read-only":
+            return "Plan"
+        return "Build"
+
+    def landing_details(self) -> dict[str, str]:
+        """Details shown in the attached landing info + directory boxes."""
         provider = "not connected"
         if self.provider is not None:
             provider = self.provider.label or self.provider.name
-        return [
-            ("purpose", self.landing_purpose()),
-            ("model", self.model or "no model"),
-            ("provider", provider),
-            ("directory", str(self.workspace)),
-        ]
+        return {
+            "agent": self.landing_agent_name(),
+            "model": self.model or "no model",
+            "provider": provider,
+            "directory": str(self.workspace),
+        }
 
     def landing_box_height(self) -> int:
-        # top border + input row + divider + detail rows + bottom border
-        return 4 + len(self.landing_details())
+        # input box (top + input + divider + info + bottom) + directory box
+        return 5 + 3
 
     def set_mode(self, mode: str) -> bool:
         if mode not in ("ask", "auto", "read-only"):
@@ -537,7 +539,7 @@ class Agent:
     # -- conversation ------------------------------------------------------ #
 
     def run(self) -> None:
-        from .commands import repl
+        from .commands import repl, show_pending_update_notice
 
         if self.history_store is None and not self.silent:
             self.history_store = SessionHistory()
@@ -549,6 +551,11 @@ class Agent:
                 self.landing_box_height()
             )
             self.landing_mode = True
+            if interactive:
+                try:
+                    show_pending_update_notice(self)
+                except Exception:
+                    pass
         try:
             ended_by_eof = repl(self, interactive)
             if interactive and ended_by_eof:
@@ -629,10 +636,11 @@ class Agent:
     def _drain_dock_commands(self, live: Live | None = None) -> None:
         """Run slash commands typed into the dock while the model streams.
 
-        UI-safe commands (connect/model/help/etc.) open their normal dialogs
-        immediately: the live preview stops, the dock yields the screen, the
-        command runs, and then the dock and preview are restored. Commands that
-        mutate the conversation are deferred until the turn finishes.
+        UI-safe commands (connect/model/help/update/etc.) open their hover
+        windows immediately: the live preview stops, the dock yields the
+        screen, the command runs, and then the dock and preview are restored.
+        Commands that mutate the conversation are deferred until the turn
+        finishes.
         """
         dock = getattr(self.ui, "dock", None)
         if dock is None:
@@ -668,6 +676,8 @@ class Agent:
             dock.__exit__(None, None, None)
             dock_left = True
             for text in immediate:
+                if not self.silent:
+                    self.ui.console.print(user_line(text))
                 handle_command(self, text)
         finally:
             if dock_left:
@@ -675,6 +685,56 @@ class Agent:
                     dock.__enter__()
                 except Exception:
                     pass
+            if stopped and live is not None:
+                try:
+                    live.start(refresh=True)
+                except Exception:
+                    pass
+
+    def _handle_dock_scroll(self, live: Live | None = None) -> None:
+        """Open the transcript scroll view requested by the dock input thread."""
+        dock = getattr(self.ui, "dock", None)
+        if dock is None:
+            return
+        take = getattr(dock, "take_scroll_request", None)
+        if not callable(take):
+            return
+        request = take()
+        if not request:
+            return
+        paused = False
+        stopped = False
+        try:
+            if live is not None:
+                try:
+                    live.stop()
+                    stopped = True
+                except Exception:
+                    stopped = False
+            pause = getattr(dock, "pause_input", None)
+            if callable(pause):
+                try:
+                    pause()
+                    paused = True
+                except Exception:
+                    paused = False
+            from .transcript import run_scroll_overlay
+
+            run_scroll_overlay(self.ui, initial_offset=max(1, int(request)))
+        finally:
+            if paused:
+                resume = getattr(dock, "resume_input", None)
+                if callable(resume):
+                    try:
+                        resume()
+                    except Exception:
+                        pass
+                refresh = getattr(dock, "refresh", None)
+                if callable(refresh):
+                    try:
+                        refresh()
+                    except Exception:
+                        pass
             if stopped and live is not None:
                 try:
                     live.start(refresh=True)
@@ -877,9 +937,11 @@ class Agent:
         try:
             self._drain_dock_shell_commands(live)
             self._drain_dock_commands(live)
+            self._handle_dock_scroll(live)
             while True:
                 self._drain_dock_shell_commands(live)
                 self._drain_dock_commands(live)
+                self._handle_dock_scroll(live)
                 try:
                     tag, payload = stream_queue.get(timeout=0.05)
                 except queue.Empty:

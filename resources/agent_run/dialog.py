@@ -12,7 +12,6 @@ credentials and history).
 from __future__ import annotations
 
 import io
-import os
 import signal
 import sys
 import time
@@ -55,7 +54,7 @@ def _render_lines(renderable: RenderableType, ui: UI, width: int) -> list[str]:
 
 
 class _ModalSession:
-    """Full-screen dark modal surface centered over the saved main screen."""
+    """Centered hover window drawn over the current page (alternate screen)."""
 
     def __init__(self, ui: UI) -> None:
         self.ui = ui
@@ -65,6 +64,7 @@ class _ModalSession:
         self.box_width = 80
         self.box_height = 1
         self.footer_row = -1
+        self.max_width = 84
         self._resized = False
         self._prev_winch: Any = None
         self._winch_installed = False
@@ -77,27 +77,20 @@ class _ModalSession:
         width, height = terminal_size(fallback)
         return max(20, width), max(8, height)
 
-    def modal_width(self, width: int | None = None) -> int:
+    def modal_width(
+        self, width: int | None = None, max_width: int | None = None
+    ) -> int:
         if width is None:
             width, _height = self._size()
-        return max(16, min(84, width - 4))
-
-    @staticmethod
-    def _backdrop_code(use_color: bool) -> str:
-        if not use_color:
-            return ""
-        if "truecolor" in os.environ.get("COLORTERM", "").lower():
-            return "\x1b[48;2;20;20;27m"
-        return "\x1b[48;5;234m"
+        limit = max_width if max_width is not None else self.max_width
+        return max(16, min(max(16, int(limit)), width - 4))
 
     def _backdrop(self, width: int, height: int) -> str:
-        code = self._backdrop_code(self.ui.use_color)
-        # Each row is cleared and filled with the dimmed backdrop color so the
-        # modal floats above a calm, slightly darkened main screen.
-        rows = "".join(
-            f"\x1b[{row};1H" + " " * width for row in range(1, height + 1)
-        )
-        return code + rows + "\x1b[0m"
+        # Replay the recorded page into the alternate screen so the hover
+        # window floats over the visible background instead of hiding it.
+        from .transcript import backdrop_sequence
+
+        return backdrop_sequence(self.ui, width, height)
 
     def __enter__(self) -> "_ModalSession":
         self.term.open()
@@ -128,9 +121,11 @@ class _ModalSession:
         renderable: RenderableType,
         *,
         footer_row: int | None = None,
+        footer_last: bool = False,
+        max_width: int | None = None,
     ) -> None:
         width, height = self._size()
-        box_width = self.modal_width(width)
+        box_width = self.modal_width(width, max_width=max_width)
         lines = _render_lines(renderable, self.ui, box_width)
         if self._resized:
             self._resized = False
@@ -147,7 +142,10 @@ class _ModalSession:
         self.left_col = left
         self.box_width = box_width
         self.box_height = box_height
-        self.footer_row = -1 if footer_row is None else footer_row
+        if footer_last:
+            self.footer_row = max(0, box_height - 2)
+        else:
+            self.footer_row = -1 if footer_row is None else footer_row
 
     def mouse_local(self, key: Key) -> tuple[int, int] | None:
         """Return 0-based (line, column) inside the modal box, or None."""
@@ -236,6 +234,137 @@ def _panel(title: str, body: Sequence[RenderableType]) -> Panel:
         title_align="left",
         padding=(0, 1),
     )
+
+
+def button_bar(
+    content_width: int,
+    labels: Sequence[str],
+    focus: int | None,
+) -> tuple[Text, list[tuple[int, int, int]]]:
+    """Right-aligned clickable button row; returns ``(row, hitboxes)``.
+
+    Hitboxes are ``(start_col, end_col, index)`` in 0-based content columns.
+    """
+    labels = list(labels)
+    parts: list[str] = []
+    for index, label in enumerate(labels):
+        prefix = "❯ " if focus is not None and index == focus else "  "
+        parts.append(prefix + label)
+    sep = "   "
+    total = sum(cell_len(part) for part in parts) + len(sep) * max(0, len(parts) - 1)
+    if total > content_width:
+        sep = " "
+        total = sum(cell_len(part) for part in parts) + len(sep) * max(0, len(parts) - 1)
+    leading = max(0, content_width - total)
+    row = Text(" " * leading)
+    hitboxes: list[tuple[int, int, int]] = []
+    col = leading
+    for index, part in enumerate(parts):
+        width = cell_len(part)
+        hitboxes.append((col, col + width, index))
+        if focus is not None and index == focus:
+            row.append(part, style="reverse bold")
+        else:
+            row.append(part, style=MUTED)
+        col += width
+        if index != len(parts) - 1:
+            row.append(sep)
+            col += len(sep)
+    return row, hitboxes
+
+
+def show_choice(
+    ui: UI,
+    title: str,
+    body: Any,
+    labels: Sequence[str],
+    *,
+    focus: int = 0,
+    max_width: int = 64,
+    session: _ModalSession | None = None,
+) -> str | None:
+    """Show a hover window with a body and clickable button row.
+
+    Returns the selected label, or None on Esc/Ctrl+C.
+    """
+    labels = list(labels)
+    if not labels:
+        labels = ["close"]
+
+    def body_items() -> list[RenderableType]:
+        if isinstance(body, str):
+            return [Text(line) if line else Text("") for line in body.splitlines()] or [Text("")]
+        if isinstance(body, (list, tuple)):
+            items: list[RenderableType] = []
+            for part in body:
+                items.append(Text(part) if isinstance(part, str) else part)
+            return items or [Text("")]
+        if isinstance(body, Text):
+            if "\n" in body.plain:
+                return list(body.split("\n"))
+            return [body]
+        return [body]
+
+    items = body_items()
+    if not editor_available():
+        return None
+    owns_session = session is None
+    session = session or _ModalSession(ui)
+    if owns_session:
+        session.__enter__()
+    focus_index = max(0, min(int(focus), len(labels) - 1))
+    hitboxes: list[tuple[int, int, int]] = []
+    footer_row = 0
+
+    def render() -> None:
+        nonlocal hitboxes, footer_row
+        width, _height = session._size()
+        box_width = session.modal_width(width, max_width=max_width)
+        content_width = max(10, box_width - 4)
+        footer, hitboxes = button_bar(content_width, labels, focus_index)
+        panel = _panel(title, [*items, footer])
+        session.show(panel, footer_last=True, max_width=max_width)
+        footer_row = session.footer_row
+
+    try:
+        render()
+        while True:
+            key = session.term.read_key(0.12)
+            if key is None:
+                if session._resized:
+                    render()
+                continue
+            kind = key.kind
+            if kind in ("ctrl-c", "esc"):
+                return None
+            if kind == "mouse":
+                local = session.mouse_local(key)
+                if local is None:
+                    continue
+                line, col = local
+                if line != footer_row:
+                    continue
+                content_col = col - 2
+                for start, end, index in hitboxes:
+                    if start <= content_col < end:
+                        return labels[index]
+                continue
+            if kind in ("left", "up", "shift-tab"):
+                focus_index = (focus_index - 1) % len(labels)
+            elif kind in ("right", "down", "tab"):
+                focus_index = (focus_index + 1) % len(labels)
+            elif kind == "home":
+                focus_index = 0
+            elif kind == "end":
+                focus_index = len(labels) - 1
+            elif kind == "enter":
+                return labels[focus_index]
+            else:
+                continue
+            render()
+    finally:
+        if owns_session:
+            session.close()
 
 
 def _select_modal(

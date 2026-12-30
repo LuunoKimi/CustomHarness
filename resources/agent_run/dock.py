@@ -117,6 +117,7 @@ class PromptDock:
         self._mouse_on = False
         self._command_entries: list[MenuEntry] | None = None
         self._resize_pending = False
+        self._scroll_request = 0
 
         self._orig_stdout: Any = None
         self._orig_stderr: Any = None
@@ -261,7 +262,6 @@ class PromptDock:
     def _close_command_menu(self) -> None:
         if self._menu_mode is None:
             return
-        self._disable_mouse()
         with self._input_lock:
             self._menu_mode = None
             self._menu_entries = []
@@ -275,7 +275,6 @@ class PromptDock:
 
     def _cancel_menu_state(self) -> None:
         """Forget the menu without drawing (used by resize/exit paths)."""
-        self._disable_mouse()
         with self._input_lock:
             self._menu_mode = None
             self._menu_entries = []
@@ -333,10 +332,7 @@ class PromptDock:
         elif self._menu_mode == "command" and reserve != self._menu_reserve:
             self._menu_reserve = reserve
             self._apply_dock_rows(DOCK_ROWS + reserve)
-        if entries:
-            self._enable_mouse()
-        else:
-            self._disable_mouse()
+        self._enable_mouse()
 
     def _after_edit(self) -> None:
         self._menu_suppressed = None
@@ -755,7 +751,11 @@ class PromptDock:
     def _handle_key(self, key: Any) -> None:
         kind = key.kind
         if kind == "mouse":
-            self._handle_menu_mouse(key)
+            if self._menu_mode == "command" and self._menu_entries:
+                if self._handle_menu_mouse(key):
+                    return
+            if key.button == 64:  # wheel up -> open transcript scroll view
+                self._scroll_request = min(999, self._scroll_request + 3)
             return
         if kind in ("char", "paste"):
             self._insert_input(key.text)
@@ -863,6 +863,10 @@ class PromptDock:
                 else:
                     self._move_menu(max(1, self._menu_shown))
                 self._redraw_light()
+            elif kind == "pgup":
+                self._scroll_request = min(
+                    999, self._scroll_request + max(1, self.scroll_bottom - 1)
+                )
             return
         if kind == "enter":
             selected = self._selected_menu_value()
@@ -896,6 +900,14 @@ class PromptDock:
             return
         self._paused = False
         self._start_input()
+        self._enable_mouse()
+        self._redraw_light()
+
+    def take_scroll_request(self) -> int:
+        with self._input_lock:
+            value = self._scroll_request
+            self._scroll_request = 0
+            return value
 
     def take_shell_commands(self) -> list[str]:
         with self._input_lock:
@@ -942,7 +954,9 @@ class PromptDock:
                     self._input_cursor = len(self._input_chars)
                 self.ui.dock_draft = ""
             self._active = True
+            self._scroll_request = 0
             self._start_input()
+            self._enable_mouse()
             self._redraw_light()
         except Exception:
             self._active = False

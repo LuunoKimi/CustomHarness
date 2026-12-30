@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import getpass
 import glob
+import io
 import json
 import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from typing import Any, Callable
@@ -30,7 +32,14 @@ from rich.text import Text
 
 from .agent import Agent
 from .auth import AuthStore
-from .dialog import open_modal, prompt_text, select_item
+from .dialog import (
+    _panel,
+    button_bar,
+    open_modal,
+    prompt_text,
+    select_item,
+    show_choice,
+)
 from .lineedit import MenuEntry, edit_line, editor_available
 from .tools import SKIP_DIRS
 from .providers import (
@@ -42,7 +51,17 @@ from .providers import (
     provider_specs,
     resolve_model,
 )
-from .updater import UpdateError, branch_name, perform_update, repo_url
+from .updater import (
+    UpdateError,
+    apply_update,
+    branch_name,
+    clear_update_notice,
+    load_update_notice,
+    perform_update,
+    prepare_update,
+    repo_url,
+    write_update_notice,
+)
 from .theme import (
     preference_path,
     save_theme_preference,
@@ -1621,14 +1640,23 @@ def cmd_theme(agent: Agent, arg: str) -> None:
     _apply_theme_choice(agent, text, announce=True)
 
 
+def _reset_landing_view(agent: Agent, *, clear_transcript: bool = True) -> bool:
+    ui = agent.ui
+    if not ui.console.is_terminal:
+        return False
+    ui.clear_screen()
+    if clear_transcript:
+        ui.transcript.clear()
+    ui.landing_top_row = ui.print_landing_title(agent.landing_box_height())
+    agent.landing_mode = True
+    return True
+
+
 def cmd_clear(agent: Agent, _arg: str) -> None:
     ui = agent.ui
     agent.clear()
     agent.last_reply_block = None
-    if ui.console.is_terminal:
-        ui.clear_screen()
-        ui.landing_top_row = ui.print_landing_title(agent.landing_box_height())
-        agent.landing_mode = True
+    if _reset_landing_view(agent, clear_transcript=True):
         return
     ui.ok("conversation cleared")
 
@@ -2106,9 +2134,363 @@ def cmd_notmp(agent: Agent, _arg: str) -> None:
     cmd_history(agent, "notmp")
 
 
+_UPDATE_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+def _update_change_bits(result: Any) -> tuple[list[str], str]:
+    bits: list[str] = []
+    if result.updated:
+        bits.append(f"{len(result.updated)} updated")
+    if result.added:
+        bits.append(f"{len(result.added)} added")
+    if result.removed:
+        bits.append(f"{len(result.removed)} removed")
+    names = result.updated + result.added + result.removed
+    preview = ""
+    if names:
+        preview = ", ".join(names[:6])
+        if len(names) > 6:
+            preview += f", … +{len(names) - 6} more"
+    return bits, preview
+
+
+def _run_update_modal(agent: Agent, target: str | None) -> str | None:
+    """Interactive hover-window update flow; returns 'restart' or None."""
+    ui = agent.ui
+    source = repo_url()
+    branch = branch_name()
+    state: dict[str, Any] = {
+        "phase": "checking",
+        "plan": None,
+        "result": None,
+        "error": None,
+    }
+
+    def check_worker() -> None:
+        try:
+            plan = prepare_update(target=target)
+            state["plan"] = plan
+            state["result"] = plan.result()
+            state["phase"] = "found" if plan.changed else "uptodate"
+        except Exception as exc:
+            state["error"] = str(exc)
+            state["phase"] = "error"
+
+    def apply_worker() -> None:
+        plan = state.get("plan")
+        try:
+            if plan is None:
+                raise UpdateError("no prepared update")
+            result = apply_update(plan)
+            if result.changed:
+                write_update_notice(result)
+            state["result"] = result
+            state["phase"] = "installed" if result.changed else "uptodate"
+        except Exception as exc:
+            state["error"] = str(exc)
+            state["phase"] = "error"
+
+    with open_modal(ui) as session:
+        if session is None:
+            return None
+        threading.Thread(
+            target=check_worker, name="agent-run-update-check", daemon=True
+        ).start()
+        phase = "checking"
+        focus = 0
+        frame = 0
+        labels: list[str] = ["cancel"]
+        hits: list[tuple[int, int, int]] = []
+        footer_row: int | None = None
+        last_drawn: tuple[Any, ...] | None = None
+        max_width = 64
+
+        while True:
+            current = str(state.get("phase") or phase)
+            if current != phase:
+                phase = current
+                if phase in ("found", "installed"):
+                    focus = 1
+                else:
+                    focus = 0
+            animate = phase in ("checking", "applying")
+            frame_key = frame if animate else None
+            if last_drawn != (phase, frame_key, focus) or session._resized:
+                result = state.get("result")
+                plan = state.get("plan")
+                spin = _UPDATE_SPINNER[frame % len(_UPDATE_SPINNER)]
+                body: list[Any]
+                if phase == "checking":
+                    title = "Checking for Updates"
+                    body = [
+                        Text.assemble(
+                            (spin + " ", f"bold {VIOLET}"),
+                            (f"Checking {source} ({branch}) for updates…", TEXT),
+                        ),
+                        Text("The background session stays visible behind this window.", style=MUTED),
+                    ]
+                    labels = ["cancel"]
+                elif phase == "found" and result is not None:
+                    title = "New Update Found"
+                    body = [
+                        Text(
+                            f"New version V{result.new_version} found",
+                            style=f"bold {ACCENT}",
+                        ),
+                        Text(
+                            f"Current version V{result.old_version}",
+                            style=MUTED,
+                        ),
+                    ]
+                    bits, _preview = _update_change_bits(result)
+                    if bits:
+                        body.append(Text(" · ".join(bits), style=MUTED))
+                    labels = ["cancel", "update"]
+                    focus = min(focus, len(labels) - 1)
+                elif phase == "applying":
+                    new_version = (
+                        result.new_version
+                        if result is not None
+                        else (plan.new_version if plan is not None else "…")
+                    )
+                    count = 0
+                    if result is not None:
+                        count = (
+                            len(result.updated)
+                            + len(result.added)
+                            + len(result.removed)
+                        )
+                    elif plan is not None:
+                        count = len(plan.updated) + len(plan.added) + len(plan.removed)
+                    title = "Updating"
+                    body = [
+                        Text.assemble(
+                            (spin + " ", f"bold {VIOLET}"),
+                            (f"Installing CustomHarness V{new_version}…", TEXT),
+                        ),
+                        Text(f"Writing {count} changed file(s)…", style=MUTED),
+                    ]
+                    labels = []
+                elif phase == "installed" and result is not None:
+                    title = "Restart Required"
+                    bits, preview = _update_change_bits(result)
+                    body = [
+                        Text(
+                            f"Updated CustomHarness V{result.old_version} → V{result.new_version}",
+                            style=f"bold {GREEN}",
+                        )
+                    ]
+                    if bits:
+                        body.append(Text("files: " + " · ".join(bits), style=MUTED))
+                    if preview:
+                        body.append(Text(preview, style=MUTED))
+                    body.append(
+                        Text(
+                            "Restart the coding harness to use the new version.",
+                            style=TEXT,
+                        )
+                    )
+                    labels = ["cancel", "restart"]
+                    focus = min(focus, len(labels) - 1)
+                elif phase == "uptodate":
+                    new_version = (
+                        result.new_version
+                        if result is not None
+                        else (plan.new_version if plan is not None else "")
+                    )
+                    old_version = (
+                        result.old_version
+                        if result is not None
+                        else (plan.old_version if plan is not None else "")
+                    )
+                    shown = new_version or old_version
+                    title = "Up to Date"
+                    body = [
+                        Text(
+                            f"You're already on the latest version · V{shown}",
+                            style=f"bold {GREEN}",
+                        ),
+                        Text(f"checked {source} ({branch})", style=MUTED),
+                    ]
+                    labels = ["close"]
+                else:
+                    title = "Update Failed"
+                    body = [
+                        Text(str(state.get("error") or "unknown error"), style=RED),
+                        Text(
+                            "Set CUSTOMHARNESS_REPO_URL / CUSTOMHARNESS_BRANCH for forks.",
+                            style=MUTED,
+                        ),
+                    ]
+                    labels = ["close"]
+                width, _height = session._size()
+                box_width = session.modal_width(width, max_width=max_width)
+                content_width = max(10, box_width - 4)
+                if labels:
+                    focus = max(0, min(focus, len(labels) - 1))
+                    footer, hits = button_bar(content_width, labels, focus)
+                    panel = _panel(title, [*body, footer])
+                    session.show(panel, footer_last=True, max_width=max_width)
+                    footer_row = session.footer_row
+                else:
+                    hits = []
+                    footer_row = None
+                    panel = _panel(title, body)
+                    session.show(panel, max_width=max_width)
+                last_drawn = (phase, frame_key, focus)
+            key = session.term.read_key(0.08)
+            if key is None:
+                frame += 1
+                continue
+            chosen: str | None = None
+            if key.kind == "mouse":
+                if footer_row is None:
+                    continue
+                local = session.mouse_local(key)
+                if local is None:
+                    continue
+                line, col = local
+                if line != footer_row:
+                    continue
+                content_col = col - 2
+                for start_col, end_col, index in hits:
+                    if start_col <= content_col < end_col:
+                        chosen = labels[index]
+                        break
+                if chosen is None:
+                    continue
+            else:
+                kind = key.kind
+                if kind in ("ctrl-c", "esc"):
+                    if phase == "applying":
+                        continue
+                    return None
+                if not labels:
+                    continue
+                if kind in ("left", "up", "shift-tab"):
+                    focus = (focus - 1) % len(labels)
+                    continue
+                if kind in ("right", "down", "tab"):
+                    focus = (focus + 1) % len(labels)
+                    continue
+                if kind == "home":
+                    focus = 0
+                    continue
+                if kind == "end":
+                    focus = len(labels) - 1
+                    continue
+                if kind == "enter":
+                    chosen = labels[focus]
+                else:
+                    continue
+            if chosen in ("cancel", "close"):
+                return None
+            if chosen == "update":
+                phase = "applying"
+                labels = []
+                focus = 0
+                last_drawn = None
+                threading.Thread(
+                    target=apply_worker, name="agent-run-update-apply", daemon=True
+                ).start()
+                continue
+            if chosen == "restart":
+                return "restart"
+
+
+def _restart_harness() -> None:
+    """Replace the current process with a fresh run of the same command."""
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    args = list(sys.argv[1:])
+    script = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if script and os.path.isfile(script) and script.endswith(".py"):
+        os.execv(sys.executable, [sys.executable, script, *args])
+    launcher = os.environ.get("AGENT_RUN_LAUNCHER")
+    if launcher and os.path.isfile(launcher):
+        os.execv(launcher, [launcher, *args])
+    raise OSError("could not locate the harness launcher to restart")
+
+
+def show_pending_update_notice(agent: Agent) -> None:
+    """Show the one-time What's New hover window after an update restart."""
+    notice = load_update_notice()
+    if not notice:
+        return
+    from . import __version__
+
+    version = str(notice.get("version") or "").strip()
+    if version and version != __version__:
+        # Stale notice from a different install/version.
+        clear_update_notice()
+        return
+    ui = agent.ui
+    old_version = str(notice.get("old_version") or "").strip()
+    updated = [str(x) for x in (notice.get("updated") or [])]
+    added = [str(x) for x in (notice.get("added") or [])]
+    removed = [str(x) for x in (notice.get("removed") or [])]
+
+    body: list[Any] = []
+    if old_version and old_version != version:
+        body.append(
+            Text(
+                f"CustomHarness V{old_version} → V{version}",
+                style=f"bold {GREEN}",
+            )
+        )
+    else:
+        body.append(Text(f"Now running CustomHarness V{version}", style=f"bold {GREEN}"))
+    def summarize(label: str, names: list[str]) -> None:
+        if not names:
+            return
+        shown = ", ".join(names[:8])
+        if len(names) > 8:
+            shown += f", … +{len(names) - 8} more"
+        body.append(Text(f"{label}: {shown}", style=MUTED))
+
+    summarize("Updated", updated)
+    summarize("Added", added)
+    summarize("Removed", removed)
+    if not (updated or added or removed):
+        body.append(Text("Runtime files were refreshed.", style=MUTED))
+    body.append(Text("Close this window to continue.", style=TEXT))
+
+    if editor_available() and ui.live_enabled:
+        show_choice(
+            ui,
+            f"What's New in V{version}",
+            body,
+            ["close"],
+            focus=0,
+            max_width=64,
+        )
+    else:
+        ui.ok(f"updated CustomHarness to V{version}")
+        if updated or added or removed:
+            names = updated + added + removed
+            ui.note("changed: " + ", ".join(names[:10]))
+    clear_update_notice()
+
+
 def cmd_update(agent: Agent, arg: str) -> None:
     ui = agent.ui
     target = arg.strip() or None
+    if editor_available() and ui.live_enabled:
+        try:
+            outcome = _run_update_modal(agent, target)
+        except Exception as exc:
+            ui.print_error(f"update failed: {exc}")
+            return
+        if outcome == "restart":
+            try:
+                _restart_harness()
+            except OSError as exc:
+                ui.print_error(str(exc))
+            return
+        return
     source = repo_url()
     branch = branch_name()
     ui.note(f"checking {source} ({branch}) for updates…")
@@ -2132,24 +2514,15 @@ def cmd_update(agent: Agent, arg: str) -> None:
         ui.ok(f"already up to date — V{result.new_version or result.old_version}")
         ui.note(f"checked {result.source}")
         return
+    write_update_notice(result)
     ui.ok(
         f"updated CustomHarness V{result.old_version} → V{result.new_version}"
     )
     ui.note(f"install: {result.target}")
-    changed_bits: list[str] = []
-    if result.updated:
-        changed_bits.append(f"{len(result.updated)} updated")
-    if result.added:
-        changed_bits.append(f"{len(result.added)} added")
-    if result.removed:
-        changed_bits.append(f"{len(result.removed)} removed")
+    changed_bits, preview = _update_change_bits(result)
     if changed_bits:
-        ui.note("files: " + ", ".join(changed_bits))
-    names = result.updated + result.added
-    if names:
-        preview = ", ".join(names[:6])
-        if len(names) > 6:
-            preview += f", … +{len(names) - 6} more"
+        ui.note("files: " + " · ".join(changed_bits))
+    if preview:
         ui.console.print(Text("  " + preview, style=MUTED))
     if result.backup is not None:
         ui.note(f"backup: {result.backup}")
@@ -2806,6 +3179,40 @@ _IMMEDIATE_DOCK_COMMANDS = {
     "/skills",
     "/jobs",
     "/system",
+    "/update",
+    "/upgrade",
+}
+
+_LANDING_REFRESH_COMMANDS = {
+    "/connect",
+    "/login",
+    "/logout",
+    "/disconnect",
+    "/model",
+    "/settings",
+    "/mode",
+    "/think",
+    "/theme",
+    "/update",
+    "/upgrade",
+    "/help",
+    "/tools",
+    "/skills",
+    "/jobs",
+    "/stats",
+    "/options",
+    "/system",
+    "/provider",
+}
+
+_HOVER_OUTPUT_COMMANDS = {
+    "/help",
+    "/tools",
+    "/skills",
+    "/jobs",
+    "/stats",
+    "/options",
+    "/system",
 }
 
 
@@ -2840,6 +3247,55 @@ def handle_command(agent: Agent, text: str) -> bool:
     handler = _COMMANDS.get(name)
     if handler is None:
         agent.ui.print_error(f"unknown command {parts[0]!r} — type /help for the list")
+        return True
+    capture_hover = (
+        name in _HOVER_OUTPUT_COMMANDS
+        and editor_available()
+        and agent.ui.live_enabled
+    )
+    if capture_hover:
+        ui = agent.ui
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        old_console_file = ui.console.file
+        old_err_file = ui.err_console.file
+        old_console_size = ui.console.size
+        old_err_size = ui.err_console.size
+        was_enabled = ui.transcript.enabled
+        hover_width = min(84, max(24, old_console_size.width - 4))
+        capture_width = max(20, hover_width - 4)
+        captured = ""
+        try:
+            ui.console.file = out_buf
+            ui.err_console.file = err_buf
+            ui.console.size = (capture_width, old_console_size.height)
+            ui.err_console.size = (capture_width, old_err_size.height)
+            ui.transcript.enabled = False
+            try:
+                handler(agent, arg)
+            except KeyboardInterrupt:
+                ui.note("cancelled")
+            except ProviderError as exc:
+                ui.print_error(str(exc))
+            except Exception as exc:
+                ui.print_error(f"{type(exc).__name__}: {exc}")
+            captured = (out_buf.getvalue() + err_buf.getvalue()).rstrip("\n")
+        finally:
+            ui.console.file = old_console_file
+            ui.err_console.file = old_err_file
+            ui.console.size = old_console_size
+            ui.err_console.size = old_err_size
+            ui.transcript.enabled = was_enabled
+        if captured.strip():
+            body = Text.from_ansi(captured)
+            show_choice(
+                ui,
+                name.lstrip("/") or "command",
+                body,
+                ["close"],
+                focus=0,
+                max_width=hover_width,
+            )
         return True
     try:
         handler(agent, arg)
@@ -3035,6 +3491,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
     try:
         while True:
             landing_prompt = bool(getattr(agent, "landing_mode", False))
+            from_pending = bool(pending)
             if pending:
                 text = pending.pop(0)
                 agent.last_reply_block = None
@@ -3063,7 +3520,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
                                 initial_text=draft if not buf else "",
                                 landing=show_landing,
                                 landing_details=(
-                                    agent.landing_details() if show_landing else ()
+                                    agent.landing_details() if show_landing else None
                                 ),
                             )
                         else:
@@ -3112,7 +3569,13 @@ def repl(agent: Agent, interactive: bool) -> bool:
                 text = "\n".join(buf).strip()
                 if not text:
                     continue
-            if landing_prompt:
+            if not from_pending:
+                ui.transcript.record((user_line(text),), {})
+            landing_command = landing_prompt and (
+                text.startswith("!")
+                or (text.startswith("/") and not text.startswith("//"))
+            )
+            if landing_prompt and not landing_command:
                 agent.landing_mode = False
             if text.startswith("!"):
                 run_manual_command(agent, text[1:])
@@ -3120,10 +3583,18 @@ def repl(agent: Agent, interactive: bool) -> bool:
             if text.startswith("//"):
                 text = text[1:]
             elif text.startswith("/"):
+                command_name = text.split(maxsplit=1)[0].lower()
                 if not handle_command(agent, text):
                     return False
                 if not text.lower().startswith(("/history", "/tmp", "/notmp")):
                     agent.autosave_history()
+                if (
+                    landing_prompt
+                    and agent.landing_mode
+                    and ui.console.is_terminal
+                    and command_name in _LANDING_REFRESH_COMMANDS
+                ):
+                    _reset_landing_view(agent, clear_transcript=True)
                 continue
             agent.ask(text)
             queued = getattr(ui, "dock_queue", None)

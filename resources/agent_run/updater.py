@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
@@ -222,15 +223,47 @@ def _backup_target(
     return dest
 
 
-def perform_update(
+@dataclass
+class UpdatePlan:
+    """Prepared update: downloaded bytes and the diff against the target."""
+
+    app_dir: Path
+    old_version: str
+    new_version: str
+    source: str
+    targets: dict[Path, bytes]
+    updated: list[Path]
+    added: list[Path]
+    removed: list[Path]
+    external_skill_paths: list[Path]
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.updated or self.added or self.removed)
+
+    def result(self, *, backup: Path | None = None, note: str = "") -> UpdateResult:
+        return UpdateResult(
+            changed=self.changed,
+            old_version=self.old_version,
+            new_version=self.new_version,
+            target=self.app_dir,
+            source=self.source,
+            backup=backup,
+            updated=[_label(path, self.app_dir) for path in self.updated],
+            added=[_label(path, self.app_dir) for path in self.added],
+            removed=[_label(path, self.app_dir) for path in self.removed],
+            note=note,
+        )
+
+
+def prepare_update(
     target: str | Path | None = None,
     *,
     fetch: Callable[[str], bytes] | None = None,
-    backup_root: str | Path | None = None,
     repo: str | None = None,
     branch: str | None = None,
-) -> UpdateResult:
-    """Download the latest GitHub branch and sync runtime files into ``target``."""
+) -> UpdatePlan:
+    """Download the latest branch and compute the file changes without writing."""
     app_dir = Path(target).expanduser().resolve() if target else default_target()
     if not (app_dir / "agent_run").is_dir():
         raise UpdateError(
@@ -300,28 +333,41 @@ def perform_update(
             if existing not in expected_runtime and existing.is_file():
                 removed.append(existing)
 
-    if not updated and not added and not removed:
-        return UpdateResult(
-            changed=False,
-            old_version=old_version,
-            new_version=new_version,
-            target=app_dir,
-            source=url,
-        )
+    return UpdatePlan(
+        app_dir=app_dir,
+        old_version=old_version,
+        new_version=new_version,
+        source=url,
+        targets=targets,
+        updated=updated,
+        added=added,
+        removed=removed,
+        external_skill_paths=external_skill_paths,
+    )
+
+
+def apply_update(
+    plan: UpdatePlan,
+    *,
+    backup_root: str | Path | None = None,
+) -> UpdateResult:
+    """Write a prepared update to disk and return the completed result."""
+    if not plan.changed:
+        return plan.result()
 
     backup: Path | None = None
     note = ""
     try:
         backup = _backup_target(
-            app_dir,
-            [path for path in external_skill_paths if path.exists()],
+            plan.app_dir,
+            [path for path in plan.external_skill_paths if path.exists()],
             backup_root,
         )
     except OSError as exc:
         note = f"backup could not be created: {exc}"
 
-    for path in updated + added:
-        data = targets[path]
+    for path in plan.updated + plan.added:
+        data = plan.targets[path]
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(f".{path.name}.update-{os.getpid()}")
@@ -334,24 +380,103 @@ def perform_update(
         except OSError as exc:
             raise UpdateError(f"could not write {path}: {exc}") from exc
 
-    for path in removed:
+    for path in plan.removed:
         try:
             path.unlink()
         except OSError as exc:
             raise UpdateError(f"could not remove stale file {path}: {exc}") from exc
 
+    package_dir = plan.app_dir / "agent_run"
     for cache in package_dir.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
 
-    return UpdateResult(
-        changed=True,
-        old_version=old_version,
-        new_version=new_version,
-        target=app_dir,
-        source=url,
-        backup=backup,
-        updated=[_label(path, app_dir) for path in updated],
-        added=[_label(path, app_dir) for path in added],
-        removed=[_label(path, app_dir) for path in removed],
-        note=note,
-    )
+    return plan.result(backup=backup, note=note)
+
+
+def check_update(
+    target: str | Path | None = None,
+    *,
+    fetch: Callable[[str], bytes] | None = None,
+    repo: str | None = None,
+    branch: str | None = None,
+) -> UpdatePlan:
+    """Check whether an update exists, returning the prepared plan."""
+    return prepare_update(target=target, fetch=fetch, repo=repo, branch=branch)
+
+
+def perform_update(
+    target: str | Path | None = None,
+    *,
+    fetch: Callable[[str], bytes] | None = None,
+    backup_root: str | Path | None = None,
+    repo: str | None = None,
+    branch: str | None = None,
+) -> UpdateResult:
+    """Download the latest GitHub branch and sync runtime files into ``target``."""
+    plan = prepare_update(target=target, fetch=fetch, repo=repo, branch=branch)
+    return apply_update(plan, backup_root=backup_root)
+
+
+# --------------------------------------------------------------------------- #
+# Pending "What's new" notice shown once after an update restart
+# --------------------------------------------------------------------------- #
+
+def notice_path() -> Path:
+    override = (
+        os.environ.get("CUSTOMHARNESS_UPDATE_NOTICE")
+        or os.environ.get("AGENT_RUN_UPDATE_NOTICE")
+        or ""
+    ).strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".config" / "agent-run" / "update_notice.json"
+
+
+def write_update_notice(result: UpdateResult) -> Path | None:
+    """Persist the details of a successful update for the next launch."""
+    if not result.changed:
+        return None
+    payload = {
+        "version": result.new_version,
+        "old_version": result.old_version,
+        "updated": list(result.updated),
+        "added": list(result.added),
+        "removed": list(result.removed),
+        "backup": str(result.backup) if result.backup is not None else "",
+        "source": result.source,
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    path = notice_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(path)
+        return path
+    except OSError:
+        return None
+
+
+def load_update_notice() -> dict[str, object] | None:
+    path = notice_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    version = str(data.get("version") or "").strip()
+    if not version:
+        return None
+    return data
+
+
+def clear_update_notice() -> None:
+    try:
+        notice_path().unlink()
+    except OSError:
+        pass

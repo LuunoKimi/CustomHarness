@@ -92,14 +92,19 @@ class UI:
             for key, value in os.environ.items()
             if key not in ("COLUMNS", "LINES")
         }
-        self.console = Console(
+        from .transcript import RecordingConsole, TranscriptLog
+
+        self.transcript = TranscriptLog()
+        self.console = RecordingConsole(
+            self.transcript,
             highlight=False,
             emoji=False,
             soft_wrap=False,
             _environ=environ,
             **extra,
         )
-        self.err_console = Console(
+        self.err_console = RecordingConsole(
+            self.transcript,
             stderr=True,
             highlight=False,
             emoji=False,

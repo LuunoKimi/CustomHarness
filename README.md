@@ -114,11 +114,11 @@ Inside the agent:
 /help                         all commands; /exit or Ctrl+D quits
 ```
 
-Startup shows a centered landing view: the centered gradient title, one centered input box, and an attached details box directly beneath it listing the agent purpose (`Build planner`, `Autonomous builder`, or `Read-only reviewer`), model name, provider name, and the directory the harness started from. The version badge sits in the bottom-right corner of the screen. Type a message, `!command`, or `/command` (such as `/connect`, `/model`, or `/help`) into the input box to start the session; the first submission replaces the landing view with the normal transcript and bottom prompt. `/clear` resets the conversation and returns to the landing view.
+Startup shows a centered landing view: the centered gradient title, one centered input box, and an attached box directly beneath it with no labels — first the agent name (`Build` or `Plan`) separated by a dot from the model name and provider name (each in its own color). The start directory sits in its own compact box aligned to the left edge beneath the main box. `Build` can edit files and execute commands; `Plan` (read-only mode or tools disabled) can only plan and never executes mutating commands. The version badge sits in the bottom-right corner of the screen. Slash commands such as `/connect`, `/model`, `/settings`, or `/help` keep you on the landing view with updated details — a session starts only when you enter an actual prompt. `/clear` resets the conversation and returns to the landing view.
 
 Prefix any input with `!` to run it as a shell command in the workspace without sending it to the model — for example `!git status`, `!ls -la`, or `!pytest -q`. The command inherits your terminal, works with continuations, and reports its exit status below its output. During a model response, `!command` runs immediately with captured output, while the model keeps working.
 
-While the model thinks, the header shows an animated spinner and elapsed time; `Ctrl+T` expands or collapses the last thinking block, keeping the answer in its own section below. Mouse-wheel scrolling works normally when no inline menu is open.
+While the model thinks, the header shows an animated spinner and elapsed time; `Ctrl+T` expands or collapses the last thinking block, keeping the answer in its own section below. Mouse-wheel up or PageUp opens the in-app transcript scroll view; when scrolled above the latest line, a clickable `Latest message ↓` chip appears at the bottom right and returns to the live/currently generating response (click it, press End, or scroll back to the bottom).
 
 The TUI is fully adaptive to terminal resizes and fullscreen toggles: Rich output, the line editor, prompt dock, pickers, and masked inputs all query the live terminal size, re-anchor their panels, and re-layout immediately on `SIGWINCH` (stale `COLUMNS`/`LINES` environment values are ignored).
 
@@ -160,8 +160,8 @@ Every part of the transcript has its own visual language:
 - **File reads** — line numbers are aligned and colored like an editor gutter next to the content.
 - **Web search** — results render as numbered cards with a violet marker, cyan URL, and muted snippet.
 - **Web fetch, grep, glob/list, subagents, and job output** — category-aware previews highlight URLs/headers, `path:line:` matches, directory entries, subagent session IDs, and clipped output counts.
-- **Landing and prompt** — the startup landing centers the title, input box, and an attached info box under the input showing purpose, model, provider, and start directory; the version sits at the bottom right. There is no startup session/context banner. Once a session starts, the prompt shows model/usage/context/tokens and the version badge (with `/settings`, `/stats`, `/help`, and the status line carrying the detailed metadata); the persistent prompt dock keeps the same input box editable while the model streams and tools run.
-- **Modal dialogs** — `/model`, `/connect`, `/disconnect`, `/mode`, `/think`, `/settings`, `/history`, and masked inputs open in a centered pop-up over a dimmed backdrop. Arrow keys and the mouse move through options, and the bottom action row shows `esc close` (dimmed `esc`, bright `close`) that can also be clicked or focused with the arrow keys. Panels adapt to terminal resizes.
+- **Landing and prompt** — the startup landing centers the title, input box, and an attached label-free info box showing the agent (`Build`/`Plan`), model, and provider; the start directory is in its own left-aligned box underneath, and the version sits at the bottom right. There is no startup session/context banner. Once a session starts, the prompt shows model/usage/context/tokens and the version badge (with `/settings`, `/stats`, `/help`, and the status line carrying the detailed metadata); the persistent prompt dock keeps the same input box editable while the model streams and tools run.
+- **Hover windows** — `/model`, `/connect`, `/disconnect`, `/mode`, `/think`, `/settings`, `/history`, `/update`, informational commands, and masked inputs open as small centered windows hovering over a faithful copy of the current page (the background stays visible instead of switching to a blank screen). Arrow keys and the mouse move through options, buttons are clickable, and standard modals keep the bottom action row with `esc close` (dimmed `esc`, bright `close`). Hover windows adapt to terminal resizes, and `/update` works immediately even while the model is generating.
 
 Themes live in `resources/agent_run/theme.py` and expose semantic tokens (`accent`, `violet`, `cyan`, `green`, `yellow`, `red`, `muted`, `gutter`, `think_gutter`, `text`, `code_theme`, and a logo `gradient`). Add a palette there to make it selectable everywhere. Rendering primitives live in `resources/agent_run/ui.py`.
 
@@ -197,9 +197,9 @@ The status line shows `history tmp` while tmp mode is active. You can override t
 
 ## Updating
 
-Run `/update` (or `/upgrade`) inside the agent to download the latest `main` from GitHub and sync `agent-run.py`, the `agent_run/` package, and the bundled skill into the current install. It reports what changed, skips unchanged files if you're already current, and backs up the previous runtime to `~/.customharness/backups/updates/` before writing. Restart the command to load the new version; your config, conversation history, and custom skills are untouched.
+Run `/update` (or `/upgrade`) inside the agent — it opens a hover window immediately, even while the model is generating. It checks GitHub in the background; when an update exists the window shows **New Update Found** with `New version Vx.xx found` and clickable `cancel` / `update` buttons. Choosing `update` applies the update inside the same window and then shows a **Restart Required** prompt with `cancel` / `restart` buttons. Choosing `restart` re-execs the harness in place; restarting later manually works too.
 
-For forks or branches, set `CUSTOMHARNESS_REPO_URL` (for example `https://github.com/you/CustomHarness`) and optionally `CUSTOMHARNESS_BRANCH`.
+A successful update is backed up to `~/.customharness/backups/updates/` and records a one-time **What's New** hover window with the changed files on the next launch. Closing that window (or pressing Esc) permanently dismisses it. Your config, conversation history, and custom skills are untouched. For forks or branches, set `CUSTOMHARNESS_REPO_URL` (for example `https://github.com/you/CustomHarness`) and optionally `CUSTOMHARNESS_BRANCH`.
 
 ## Providers
 
@@ -304,6 +304,7 @@ Global environment overrides:
 - `CUSTOMHARNESS_HOME` — base directory for CustomHarness data (default `~/.customharness`)
 - `CUSTOMHARNESS_REPO_URL` — GitHub repository used by `/update` (default `https://github.com/LuunoKimi/CustomHarness`)
 - `CUSTOMHARNESS_BRANCH` — branch fetched by `/update` (default `main`)
+- `CUSTOMHARNESS_UPDATE_NOTICE` — path to the pending one-time What's New notice (default `~/.config/agent-run/update_notice.json`)
 - `CUSTOMHARNESS_AUTH_FILE` — credential store path (default `~/.customharness/auth.json`)
 - `CUSTOMHARNESS_THEME` — CLI theme name (`midnight`, `catppuccin`, `dracula`, `nord`, `gruvbox`, `synthwave`, `matrix`, `amber`); overrides the saved `/settings` theme choice
 - `CUSTOMHARNESS_THEME_FILE` — path to the saved theme preference (default `~/.config/agent-run/theme.json`)

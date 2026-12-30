@@ -778,7 +778,7 @@ class _Editor:
         thinking_toggle: Callable[[], bool] | None = None,
         notifier: Callable[[], Sequence[Any]] | None = None,
         landing: bool = False,
-        landing_details: Sequence[tuple[str, str]] | None = None,
+        landing_details: dict[str, str] | None = None,
     ) -> None:
         self.term = term
         self.ui = ui
@@ -791,7 +791,7 @@ class _Editor:
         self.thinking_toggle = thinking_toggle
         self.notifier = notifier
         self.landing = landing
-        self.landing_details = list(landing_details or ())
+        self.landing_details = dict(landing_details or {})
         self._thinking_hit: tuple[int, int] | None = None
         self._resized = False
         self._placeholder_plain = "Type a message or /command to start…"
@@ -1141,15 +1141,21 @@ class _Editor:
         if kind == "pgup":
             if self.menu_mode is not None:
                 self._move_menu(-max(1, self.menu_shown))
+            else:
+                return ("scroll", "up")
             return None
         if kind == "pgdn":
             if self.menu_mode is not None:
                 self._move_menu(max(1, self.menu_shown))
             return None
         if kind == "mouse":
-            submitted = self._handle_mouse(key)
-            if submitted is not None:
-                return ("submit", submitted)
+            if self.menu_mode is not None and self.menu_entries:
+                submitted = self._handle_mouse(key)
+                if submitted is not None:
+                    return ("submit", submitted)
+                return None
+            if key.button == 64:  # wheel up
+                return ("scroll", "up")
             return None
         if kind == "ctrl-c":
             return ("interrupt", "")
@@ -1233,32 +1239,45 @@ class _Editor:
                 row = _truncate_ansi(row, inner_w)
             fitted.append(row)
 
-        details = list(self.landing_details)
-        label_w = max((cell_len(str(label)) for label, _ in details), default=0)
-        detail_rows: list[str] = []
-        for label, value in details:
-            label_text = str(label)
-            value_text = str(value)
-            label_plain = label_text + " " * max(0, label_w - cell_len(label_text))
-            sep = "  "
-            room = max(0, inner_w - label_w - cell_len(sep))
-            if label_text.lower() in ("directory", "workspace", "path"):
-                value_fit = _truncate_left(value_text, room)
-            else:
-                value_fit = _truncate(value_text, room)
-            label_styled = (
-                self._muted + label_plain + RESET if self._muted else label_plain
+        details = self.landing_details
+        agent_name = str(details.get("agent") or "Build")
+        model_name = str(details.get("model") or "no model")
+        provider_name = str(details.get("provider") or "not connected")
+        directory = str(details.get("directory") or "")
+
+        agent_code = _color_code(ACCENT, self.ui, bold=True)
+        model_code = _color_code(VIOLET, self.ui, bold=True)
+        provider_code = self._muted
+        info_plain_parts = [agent_name, "  ·  ", model_name]
+        if provider_name:
+            info_plain_parts.extend(["  ·  ", provider_name])
+        info_plain = "".join(info_plain_parts)
+        if cell_len(info_plain) > inner_w:
+            # Keep the agent name and fit the rest as a single clipped line.
+            room_for_rest = max(0, inner_w - cell_len(agent_name) - 2)
+            info_plain = agent_name + "  ·  " + _truncate(
+                model_name + ("  ·  " + provider_name if provider_name else ""),
+                room_for_rest,
             )
-            value_styled = (
-                self._text + value_fit + RESET if self._text else value_fit
+            info_plain = _truncate(info_plain, inner_w)
+        info_row = (
+            (agent_code + agent_name + RESET if agent_code else agent_name)
+            + "  ·  "
+            + (model_code + model_name + RESET if model_code else model_name)
+        )
+        remaining = inner_w - cell_len(agent_name) - 5 - cell_len(model_name)
+        if provider_name and remaining >= 5:
+            shown_provider = _truncate(provider_name, max(0, remaining - 5))
+            info_row += "  ·  " + (
+                provider_code + shown_provider + RESET
+                if provider_code
+                else shown_provider
             )
-            row = label_styled + sep + value_styled
-            visible = _visible_width(row)
-            if visible < inner_w:
-                row += " " * (inner_w - visible)
-            elif visible > inner_w:
-                row = _truncate_ansi(row, inner_w)
-            detail_rows.append(row)
+        visible = _visible_width(info_row)
+        if visible < inner_w:
+            info_row += " " * (inner_w - visible)
+        elif visible > inner_w:
+            info_row = _truncate_ansi(info_row, inner_w)
 
         left = max(0, (width - box_w) // 2)
         pad = " " * left
@@ -1275,11 +1294,32 @@ class _Editor:
         rows = [pad + top_rule]
         for row in fitted:
             rows.append(pad + wall + " " + row + " " + wall)
-        if detail_rows:
-            rows.append(pad + middle_rule)
-            for row in detail_rows:
-                rows.append(pad + wall + " " + row + " " + wall)
+        rows.append(pad + middle_rule)
+        rows.append(pad + wall + " " + info_row + " " + wall)
         rows.append(pad + bottom_rule)
+
+        # Directory lives in its own compact box aligned to the left edge
+        # below the input/details box, without labels.
+        if directory:
+            dir_text = _truncate_left(directory, max(4, box_w - 6))
+            dir_w = min(box_w, max(12, cell_len(dir_text) + 6))
+            dir_inner = max(1, dir_w - 4)
+            dir_text = _truncate_left(directory, dir_inner)
+            dir_styled = (
+                self._text + dir_text + RESET if self._text else dir_text
+            )
+            dir_visible = _visible_width(dir_styled)
+            if dir_visible < dir_inner:
+                dir_styled += " " * (dir_inner - dir_visible)
+            dir_top = "╭" + "─" * (dir_w - 2) + "╮"
+            dir_bottom = "╰" + "─" * (dir_w - 2) + "╯"
+            if self._gutter:
+                dir_top = self._gutter + dir_top + RESET
+                dir_bottom = self._gutter + dir_bottom + RESET
+            dir_pad = " " * left
+            rows.append(dir_pad + dir_top)
+            rows.append(dir_pad + wall + " " + dir_styled + " " + wall)
+            rows.append(dir_pad + dir_bottom)
 
         cursor_row += 1
         cursor_col = left + 2 + cursor_col
@@ -1436,15 +1476,11 @@ class _Editor:
         self._update_thinking_hit(height)
 
         out: list[str] = []
-        # Only capture the mouse while the inline menu is open. Otherwise let
-        # the terminal handle wheel scrolling of the scrollback normally.
-        want_mouse = self.menu_mode is not None and bool(self.menu_entries)
-        if want_mouse and not self.mouse_on:
+        # Keep mouse reporting on so wheel events can open the in-app
+        # scrollback view and clicks can drive the menu.
+        if not self.mouse_on:
             out.append("\x1b[?1000h\x1b[?1006h")
             self.mouse_on = True
-        elif not want_mouse and self.mouse_on:
-            out.append("\x1b[?1000l\x1b[?1006l")
-            self.mouse_on = False
 
         out.append("\x1b[?25l")
         if scroll:
@@ -1596,6 +1632,14 @@ class _Editor:
                     self._remember(payload)
                     self._finish_prompt(payload)
                     return payload
+                if action == "scroll":
+                    self._close_menu()
+                    from .transcript import run_scroll_overlay
+
+                    run_scroll_overlay(self.ui, initial_offset=3)
+                    self.mouse_on = False
+                    self.draw()
+                    continue
                 if action == "eof":
                     self._close_menu()
                     self.draw()
@@ -1643,7 +1687,7 @@ def edit_line(
     notifier: Callable[[], Sequence[Any]] | None = None,
     initial_text: str = "",
     landing: bool = False,
-    landing_details: Sequence[tuple[str, str]] | None = None,
+    landing_details: dict[str, str] | None = None,
 ) -> str | None:
     """Read one line with the inline menu editor.
 

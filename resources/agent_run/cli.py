@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  /model                        open the model picker (works even when a model is selected)\n"
             "  /clear                        clear the screen and conversation, return to the landing view\n"
             "  /history                      session picker (Enter loads chat + provider/model, prints transcript; Ctrl+D twice deletes)\n"
-            "  /update                       fetch the latest version from GitHub and update this install\n"
+            "  /update                       hover window: check, update, and restart this install\n"
             "  !<shell command>              run a shell command directly in the workspace\n"
             "  /help                         all commands; /exit or Ctrl+D quits\n"
             "\n"
