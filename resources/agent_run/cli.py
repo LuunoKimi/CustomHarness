@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
             "\n"
             "inside the agent:\n"
             "  /connect [provider] [model]   connect: opens the provider/API-key picker when no args (alias: /login)\n"
-            "  /theme [name]                switch the CLI color theme or list palettes\n"
+            "  /settings                    settings page: theme, approval mode, thinking, model, connection\n"
             "  /logout                       disconnect/credentials picker (alias: /disconnect)\n"
             "  /model                        open the model picker (works even when a model is selected)\n"
             "  /clear                        clear the screen and conversation, then show the banner again\n"
@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  ~/.run/config   TOML created on first run: built-in provider endpoints and keys,\n"
             "                   custom [providers.<name>] APIs, startup provider/model, [[models]]\n"
             f"  ~/.config/agent-run/brand.json   command name and banner header (--customize)\n"
-            "  ~/.config/agent-run/theme.json   saved CLI color theme (/theme)\n"
+            "  ~/.config/agent-run/theme.json   saved CLI color theme (/settings → Theme)\n"
             "  ~/.customharness/history/        auto-saved conversation history (tmp: /tmp/customharness/history)\n"
             "  RUN_CONFIG      override the config file path\n"
             "\n"
@@ -178,7 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help=(
             "CLI color theme for this run: "
-            f"{theme_choices_text()} (default: saved /theme choice, else midnight)"
+            f"{theme_choices_text()} (default: saved /settings theme choice, else midnight)"
         ),
     )
     parser.add_argument("--no-color", action="store_true", help="disable colored output")

@@ -3,7 +3,7 @@
 The interface is built from a small set of semantic color tokens (accent,
 violet, cyan, success green, warning yellow, error red, muted text, gutters,
 and thinking gutters).  Several carefully tuned palettes ship built in; pick
-one with ``/theme`` or ``--theme``, or set ``CUSTOMHARNESS_THEME``.
+one in ``/settings`` or with ``--theme``, or set ``CUSTOMHARNESS_THEME``.
 
 Older modules import the palette constants from :mod:`agent_run.ui` directly.
 :func:`apply_theme` updates both the canonical values in ``ui`` and the copies

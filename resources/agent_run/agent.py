@@ -462,7 +462,7 @@ class Agent:
         if self.provider is None:
             tip_items = [
                 ("/connect", "connect"),
-                ("/theme", "style"),
+                ("/settings", "theme"),
                 ("/help", "commands"),
                 ("Tab", "completes"),
                 ("Ctrl+D", "quits"),
@@ -470,7 +470,7 @@ class Agent:
         else:
             tip_items = [
                 ("/help", "commands"),
-                ("/theme", "style"),
+                ("/settings", "theme"),
                 ("@", "files"),
                 ("!", "shell"),
                 ("Tab", "completes"),

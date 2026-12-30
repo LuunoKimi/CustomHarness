@@ -30,7 +30,7 @@ from rich.text import Text
 
 from .agent import Agent
 from .auth import AuthStore
-from .dialog import prompt_text, select_item
+from .dialog import open_modal, prompt_text, select_item
 from .lineedit import MenuEntry, edit_line, editor_available
 from .tools import SKIP_DIRS
 from .providers import (
@@ -337,8 +337,8 @@ def cmd_help(agent: Agent, _arg: str) -> None:
         ("Chat", "/exit", "quit the session (aliases: /quit, /bye)"),
         (
             "UI",
-            "/theme [name|list]",
-            "switch the CLI color theme (opens a picker with no argument) or list palettes",
+            "/settings",
+            "settings page: theme, approval mode, thinking, model, connection",
         ),
         (
             "Connection",
@@ -350,21 +350,15 @@ def cmd_help(agent: Agent, _arg: str) -> None:
             "/logout",
             "open the disconnect/credentials UI (alias: /disconnect) and drop the session key",
         ),
-        (
-            "Model",
-            "/models",
-            "list models from the connected provider"
-            + (f" ({agent.provider.label})" if agent.provider is not None else ""),
-        ),
         ("Model", "/model [name]", "open the model picker or switch the active model"),
         ("Model", "/provider [name] [model]", "show providers, or switch/connect to one"),
         ("Model", "/pull <name>", "download an Ollama model, e.g. /pull qwen2.5:7b"),
         ("Agent", "/tools", f"list workspace tools ({tool_note})"),
         ("Agent", "/jobs [output|kill <id>]", "list, read, or stop background jobs (Ctrl+B backgrounds a running command)"),
         ("Agent", "/skills [name]", "list available skills or show one skill's instructions"),
-        ("Agent", "/mode [ask|auto|read-only]", "approval mode for file edits and commands"),
+        ("Agent", "/mode [ask|auto|read-only]", "pick or set the approval mode for edits and commands"),
         ("Agent", "/system [prompt]", "show, set, or clear (/system clear) extra instructions"),
-        ("Agent", "/think [auto|on|off]", "request and display model thinking"),
+        ("Agent", "/think [auto|on|off]", "pick or set whether to request model thinking"),
         ("Agent", "/options [k=v ...]", "show/set generation options (/options reset)"),
         ("Session", "/stats", "show session and last-round stats"),
         (
@@ -723,7 +717,7 @@ def _interactive_model(agent: Agent) -> None:
             return
         ui.warn(f"could not refresh models: {exc}")
     if not models:
-        ui.note("no models available — use /models or /pull <name>")
+        ui.note("no models available — use /model or /pull <name>")
         return
     entries = _model_entries(agent, agent.model)
     picked = select_item(
@@ -733,7 +727,6 @@ def _interactive_model(agent: Agent) -> None:
         initial=agent.model or None,
     )
     if picked is None:
-        ui.note("model unchanged")
         return
     _set_model_for_provider(agent, agent.provider.name, picked)
 
@@ -759,7 +752,6 @@ def _interactive_connect(agent: Agent) -> None:
         reload=entries,
     )
     if provider_name is None:
-        ui.note("connection cancelled")
         return
     spec = provider_spec(provider_name, agent.config)
     if spec is None:
@@ -792,7 +784,6 @@ def _interactive_connect(agent: Agent) -> None:
             ),
         )
         if entered_base is None:
-            ui.note("connection cancelled")
             return
         chosen_base = entered_base.strip() or default_base
 
@@ -833,7 +824,6 @@ def _interactive_connect(agent: Agent) -> None:
             hint=" · ".join(hint_bits),
         )
         if entered is None:
-            ui.note("connection cancelled")
             return
         if entered:
             used_key = entered
@@ -889,10 +879,6 @@ def _interactive_connect(agent: Agent) -> None:
         )
         if picked is not None:
             _set_model_for_provider(agent, provider_name, picked)
-        elif agent.model:
-            ui.note(f"keeping model: {agent.model}")
-        else:
-            ui.note("no model selected — pick one later with /model")
 
 
 def cmd_connect(agent: Agent, arg: str) -> None:
@@ -993,12 +979,8 @@ def _disconnect_current(agent: Agent) -> None:
         return
     label = agent.provider.label
     endpoint = agent.provider.base_url
-    model = agent.model
     agent.disconnect()
     ui.ok(f"logged out of {label} ({endpoint})")
-    if model:
-        ui.note(f"detached model: {model}")
-    ui.note("use /connect (or /login) to connect to a provider")
 
 
 def _interactive_logout(agent: Agent) -> None:
@@ -1073,7 +1055,6 @@ def _interactive_logout(agent: Agent) -> None:
         reload=entries,
     )
     if chosen is None:
-        ui.note("cancelled")
         return
     if chosen == "__current__":
         _disconnect_current(agent)
@@ -1096,21 +1077,6 @@ def cmd_logout(agent: Agent, _arg: str) -> None:
         _interactive_logout(agent)
         return
     _disconnect_current(agent)
-
-
-def cmd_models(agent: Agent, _arg: str) -> None:
-    if agent.provider is None:
-        agent.ui.print_error("not connected — use /connect <provider> first")
-        return
-    try:
-        models = agent.refresh_models()
-    except ProviderError as exc:
-        agent.ui.print_error(str(exc))
-        return
-    agent._refresh_model_info()
-    print_model_table(
-        agent.ui, models, active=agent.model or None, provider=agent.provider.name
-    )
 
 
 def _set_model_for_provider(agent: Agent, provider_name: str, name: str) -> bool:
@@ -1163,7 +1129,7 @@ def cmd_model(agent: Agent, arg: str) -> None:
     ui = agent.ui
     name = arg.strip()
     if not name:
-        if agent.provider is not None and ui.live_enabled and editor_available():
+        if ui.live_enabled and editor_available():
             _interactive_model(agent)
             return
         if agent.provider is None:
@@ -1178,15 +1144,6 @@ def cmd_model(agent: Agent, arg: str) -> None:
         ui.console.print(
             Text.assemble(("model: ", MUTED), (agent.model or "(none)", f"bold {ACCENT}"))
         )
-        info = agent.model_info
-        if info is not None:
-            bits = info.meta_line()
-            if info.context_length:
-                bits += (" · " if bits else "") + f"{short_count(info.context_length)} ctx"
-            if info.capabilities:
-                bits += (" · " if bits else "") + ", ".join(info.capabilities)
-            if bits:
-                ui.console.print(Text.assemble(("       ", ""), (bits, MUTED)))
         return
     if agent.provider is None:
         ui.print_error("not connected — use /connect <provider> [model] first")
@@ -1198,6 +1155,9 @@ def cmd_provider(agent: Agent, arg: str) -> None:
     ui = agent.ui
     text = arg.strip()
     if not text:
+        if ui.live_enabled and editor_available():
+            _interactive_connect(agent)
+            return
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style=MUTED, no_wrap=True)
         grid.add_column()
@@ -1281,32 +1241,46 @@ def cmd_tools(agent: Agent, _arg: str) -> None:
     )
 
 
+_MODE_DESCRIPTIONS: list[tuple[str, str]] = [
+    ("ask", "confirm file edits and commands; read-only tools run automatically"),
+    ("auto", "run every tool without confirmation (yolo)"),
+    ("read-only", "deny all file edits and commands"),
+]
+
+
+def _mode_entries(agent: Agent) -> list[MenuEntry]:
+    entries: list[MenuEntry] = []
+    for key, description in _MODE_DESCRIPTIONS:
+        bits = [key, description]
+        if key == agent.mode:
+            bits.append("current")
+        entries.append(MenuEntry(label=key, description=" · ".join(bits), value=key))
+    return entries
+
+
+def _interactive_mode(agent: Agent) -> None:
+    ui = agent.ui
+    picked = select_item(
+        ui,
+        "mode · approval mode",
+        _mode_entries(agent),
+        initial=agent.mode,
+    )
+    if picked is None:
+        return
+    if agent.set_mode(picked):
+        ui.ok(f"mode: {agent.mode_label()}")
+
+
 def cmd_mode(agent: Agent, arg: str) -> None:
     ui = agent.ui
     text = arg.strip().lower()
     if not text:
-        grid = Table.grid(padding=(0, 2))
-        grid.add_column(no_wrap=True)
-        grid.add_column()
-        for key, description in [
-            ("ask", "confirm file edits and commands; read-only tools run automatically"),
-            ("auto", "run every tool without confirmation (yolo)"),
-            ("read-only", "deny all file edits and commands"),
-        ]:
-            selected = key == agent.mode
-            label = Text()
-            label.append("● " if selected else "  ", style=f"bold {ACCENT}")
-            label.append(key, style=f"bold {ACCENT}" if selected else "")
-            grid.add_row(label, Text(description, style=MUTED))
+        if ui.live_enabled and editor_available():
+            _interactive_mode(agent)
+            return
         ui.console.print(
-            Panel(
-                Group(Text.assemble(("current mode: ", MUTED), (agent.mode_label(), "")), Text(""), grid),
-                box=box.ROUNDED,
-                border_style=GUTTER,
-                title=f"[bold {ACCENT}]mode[/]",
-                title_align="left",
-                padding=(0, 2),
-            )
+            Text.assemble(("mode: ", MUTED), (agent.mode_label(), f"bold {ACCENT}"))
         )
         return
     if text in ("yolo", "y"):
@@ -1315,10 +1289,6 @@ def cmd_mode(agent: Agent, arg: str) -> None:
         ui.print_error("usage: /mode [ask|auto|read-only]")
         return
     ui.ok(f"mode: {agent.mode_label()}")
-    if agent.mode == "auto":
-        ui.note("tools will run without asking for confirmation")
-    elif agent.mode == "read-only":
-        ui.note("edits and commands are blocked; read-only tools still work")
 
 
 def cmd_system(agent: Agent, arg: str) -> None:
@@ -1395,7 +1365,7 @@ def _print_theme_table(agent: Agent) -> None:
             Text(theme.code_theme, style=MUTED),
         )
     hint = Text(
-        "use /theme <name> to switch  ·  the choice is saved to "
+        "switch in /settings → Theme  ·  saved to "
         + str(preference_path())
         + "  ·  override with CUSTOMHARNESS_THEME or --theme",
         style=MUTED,
@@ -1412,49 +1382,243 @@ def _print_theme_table(agent: Agent) -> None:
     )
 
 
-def cmd_theme(agent: Agent, arg: str) -> None:
+def _apply_theme_choice(agent: Agent, name: str, *, announce: bool = True) -> bool:
     from .theme import ACTIVE_THEME, normalize_name
 
+    ui = agent.ui
+    if normalize_name(name) == ACTIVE_THEME.name:
+        if announce:
+            ui.note(f"theme: {ACTIVE_THEME.name} · {ACTIVE_THEME.label}")
+        return True
+    try:
+        theme = ui.set_theme(name)
+    except ValueError as exc:
+        ui.print_error(str(exc))
+        return False
+    save_theme_preference(theme.name)
+    if announce:
+        ui.ok(f"theme: {theme.name} · {theme.label}")
+    return True
+
+
+_THINK_OPTIONS: list[tuple[str, str]] = [
+    ("auto", "follow the model default"),
+    ("on", "always request and display reasoning"),
+    ("off", "never request reasoning"),
+]
+
+
+def _think_entries(agent: Agent) -> list[MenuEntry]:
+    current = think_short(agent.think)
+    entries: list[MenuEntry] = []
+    for key, description in _THINK_OPTIONS:
+        bits = [key, description]
+        if key == current:
+            bits.append("current")
+        entries.append(MenuEntry(label=key, description=" · ".join(bits), value=key))
+    return entries
+
+
+def _think_value(think: bool | None) -> str:
+    return think_short(think)
+
+
+def _think_from_value(value: str) -> bool | None:
+    return {"auto": None, "on": True, "off": False}.get(value, None)
+
+
+def _interactive_think(agent: Agent) -> None:
+    ui = agent.ui
+    picked = select_item(
+        ui,
+        "thinking · choose mode",
+        _think_entries(agent),
+        initial=_think_value(agent.think),
+    )
+    if picked is None:
+        return
+    agent.think = _think_from_value(picked)
+    ui.ok(f"thinking: {think_label(agent.think)}")
+
+
+def _settings_entries(agent: Agent) -> list[MenuEntry]:
+    from .theme import ACTIVE_THEME
+
+    provider_text = "not connected"
+    if agent.provider is not None:
+        provider_text = agent.provider.label
+        if agent.model:
+            provider_text += f" · {agent.model}"
+    return [
+        MenuEntry(
+            label="Theme",
+            description=f"{ACTIVE_THEME.name} · {ACTIVE_THEME.label}",
+            value="theme",
+        ),
+        MenuEntry(
+            label="Approval mode",
+            description=agent.mode_label(),
+            value="mode",
+        ),
+        MenuEntry(
+            label="Thinking",
+            description=think_label(agent.think),
+            value="think",
+        ),
+        MenuEntry(
+            label="Model",
+            description=agent.model or "(none)",
+            value="model",
+        ),
+        MenuEntry(
+            label="Connection",
+            description=provider_text,
+            value="connect",
+        ),
+    ]
+
+
+def _print_settings_summary(agent: Agent) -> None:
+    from .theme import ACTIVE_THEME
+
+    ui = agent.ui
+    rows = [
+        ("theme", f"{ACTIVE_THEME.name} · {ACTIVE_THEME.label}"),
+        ("mode", agent.mode_label()),
+        ("thinking", think_label(agent.think)),
+        (
+            "model",
+            agent.model or "(none)",
+        ),
+    ]
+    for key, value in rows:
+        ui.console.print(
+            Text.assemble(("  ", ""), (f"{key:<10}", MUTED), (value, TEXT))
+        )
+
+
+def _interactive_settings(agent: Agent, focus: str | None = None) -> None:
+    ui = agent.ui
+    if not ui.live_enabled or not editor_available():
+        _print_settings_summary(agent)
+        return
+    pending: str | None = None
+    with open_modal(ui) as session:
+        if session is None:
+            return
+        view = focus or "root"
+        while True:
+            if view == "root":
+                choice = select_item(
+                    ui,
+                    "settings",
+                    _settings_entries(agent),
+                    session=session,
+                )
+                if choice is None:
+                    break
+                if choice in ("theme", "mode", "think"):
+                    view = choice
+                    continue
+                pending = choice
+                break
+            if view == "theme":
+                from .theme import ACTIVE_THEME
+
+                picked = select_item(
+                    ui,
+                    "settings · theme",
+                    _theme_entries(),
+                    initial=ACTIVE_THEME.name,
+                    session=session,
+                )
+                if picked is not None:
+                    _apply_theme_choice(agent, picked, announce=False)
+                view = "root"
+                continue
+            if view == "mode":
+                picked = select_item(
+                    ui,
+                    "settings · approval mode",
+                    _mode_entries(agent),
+                    initial=agent.mode,
+                    session=session,
+                )
+                if picked is not None:
+                    agent.set_mode(picked)
+                view = "root"
+                continue
+            if view == "think":
+                picked = select_item(
+                    ui,
+                    "settings · thinking",
+                    _think_entries(agent),
+                    initial=_think_value(agent.think),
+                    session=session,
+                )
+                if picked is not None:
+                    agent.think = _think_from_value(picked)
+                view = "root"
+                continue
+            break
+    if pending == "model":
+        if agent.provider is None:
+            _interactive_connect(agent)
+        else:
+            _interactive_model(agent)
+    elif pending == "connect":
+        _interactive_connect(agent)
+
+
+def cmd_settings(agent: Agent, arg: str) -> None:
     ui = agent.ui
     text = arg.strip()
     if not text:
         if ui.live_enabled and editor_available():
-            picked = select_item(
-                ui,
-                "theme · select a color palette",
-                _theme_entries(),
-                initial=ACTIVE_THEME.name,
-            )
-            if picked is None:
-                ui.note("theme unchanged")
-                return
-            text = picked
+            _interactive_settings(agent)
         else:
+            _print_settings_summary(agent)
+        return
+    key, _, rest = text.partition(" ")
+    key = key.lower()
+    rest = rest.strip()
+    if key == "theme":
+        if not rest:
+            if ui.live_enabled and editor_available():
+                _interactive_settings(agent, focus="theme")
+            else:
+                _print_theme_table(agent)
+            return
+        if rest.lower() in ("list", "ls", "show"):
             _print_theme_table(agent)
             return
+        _apply_theme_choice(agent, rest, announce=True)
+        return
+    if key == "mode":
+        cmd_mode(agent, rest)
+        return
+    if key in ("think", "thinking"):
+        cmd_think(agent, rest)
+        return
+    ui.print_error(
+        "usage: /settings [theme [name|list] | mode [ask|auto|read-only] | think [auto|on|off]]"
+    )
+
+
+def cmd_theme(agent: Agent, arg: str) -> None:
+    """Legacy /theme entry point; the UI now lives under /settings."""
+    ui = agent.ui
+    text = arg.strip()
+    if not text:
+        if ui.live_enabled and editor_available():
+            _interactive_settings(agent, focus="theme")
+        else:
+            _print_theme_table(agent)
+        return
     if text.lower() in ("list", "ls", "show"):
         _print_theme_table(agent)
         return
-    if normalize_name(text) == ACTIVE_THEME.name:
-        ui.note(f"theme already active: {ACTIVE_THEME.name} · {ACTIVE_THEME.label}")
-        return
-    try:
-        theme = ui.set_theme(text)
-    except ValueError as exc:
-        ui.print_error(str(exc))
-        return
-    save_theme_preference(theme.name)
-    ui.ok(f"theme: {theme.name} · {theme.label}")
-    ui.note(theme.description)
-    swatches = Text("  ")
-    for index, color in enumerate(
-        (theme.accent, theme.violet, theme.cyan, theme.green, theme.yellow, theme.red)
-    ):
-        if index:
-            swatches.append("  ")
-        swatches.append("●", style=color)
-    swatches.append("  " + theme.name, style=MUTED)
-    ui.console.print(swatches)
+    _apply_theme_choice(agent, text, announce=True)
 
 
 def cmd_clear(agent: Agent, _arg: str) -> None:
@@ -1525,6 +1689,9 @@ def cmd_think(agent: Agent, arg: str) -> None:
     ui = agent.ui
     text = arg.strip().lower()
     if not text:
+        if ui.live_enabled and editor_available():
+            _interactive_think(agent)
+            return
         ui.console.print(
             Text.assemble(("thinking: ", MUTED), (think_label(agent.think), ""))
         )
@@ -1694,7 +1861,6 @@ def _interactive_history(agent: Agent, store: Any) -> None:
         reload=entries,
     )
     if chosen is None:
-        ui.note("history closed")
         return
     try:
         record, note = store.load_into(agent, chosen)
@@ -1808,9 +1974,7 @@ def cmd_history(agent: Agent, arg: str) -> None:
         action == "mode" and rest.lower() in ("tmp", "/tmp")
     ):
         store.set_temporary(True)
-        ui.ok("tmp session enabled — messages stay in /tmp and are removed on exit")
-        ui.note(f"tmp history: {store.temp_root}")
-        ui.note("use /history notmp (or /notmp) to return to saved history")
+        ui.ok(f"tmp session enabled · {store.temp_root}")
         return
 
     if action in (
@@ -2236,14 +2400,13 @@ _COMMANDS: dict[str, Callable[[Agent, str], None]] = {
     "/help": cmd_help,
     "/connect": cmd_connect,
     "/logout": cmd_logout,
-    "/models": cmd_models,
     "/model": cmd_model,
     "/provider": cmd_provider,
     "/tools": cmd_tools,
     "/jobs": cmd_jobs,
     "/skills": cmd_skills,
     "/mode": cmd_mode,
-    "/theme": cmd_theme,
+    "/settings": cmd_settings,
     "/pull": cmd_pull,
     "/system": cmd_system,
     "/clear": cmd_clear,
@@ -2273,7 +2436,6 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/logout", "disconnect / manage saved credentials"),
     ("/disconnect", "alias for /logout"),
     ("/model", "open the model picker or switch the active model"),
-    ("/models", "list models from the connected provider"),
     ("/provider", "show providers, or switch to one"),
     ("/pull", "download an Ollama model"),
     ("/clear", "clear the screen and conversation, show the banner again"),
@@ -2282,10 +2444,10 @@ _MENU_ITEMS: list[tuple[str, str]] = [
     ("/tools", "list workspace tools"),
     ("/jobs", "list and control background jobs"),
     ("/skills", "list or show available skills"),
-    ("/mode", "set the approval mode (ask/auto/read-only)"),
-    ("/theme", "switch the CLI color theme or list palettes"),
+    ("/mode", "pick the approval mode (ask/auto/read-only)"),
+    ("/settings", "settings: theme, approval mode, thinking, model, connection"),
     ("/system", "show or set extra instructions"),
-    ("/think", "request and display model thinking"),
+    ("/think", "pick thinking mode (auto/on/off)"),
     ("/options", "show or set generation options"),
     ("/stats", "show session and last-round stats"),
     ("/history", "session picker: loads chat + provider/model, Ctrl+D twice deletes"),
@@ -2441,15 +2603,43 @@ def completion_candidates(agent: Agent, line: str) -> list[tuple[str, str]]:
         if "@" in token:
             return []
         return _file_completion_candidates(agent, line, token_start, token)
-    if cmd == "/theme":
-        if " " in rest.strip():
-            return []
-        prefix = rest.strip().lower()
-        return [
-            (f"{cmd} {theme.name}", f"{theme.label} — {theme.description}")
-            for theme in theme_list()
-            if theme.name.startswith(prefix)
-        ]
+    if cmd == "/settings":
+        tokens = rest.split()
+        if len(tokens) == 0 or (len(tokens) == 1 and not rest.endswith(" ")):
+            prefix = tokens[0].lower() if tokens else ""
+            return [
+                (f"{cmd} {action}", "settings")
+                for action in ("theme", "mode", "think")
+                if action.startswith(prefix)
+            ]
+        if tokens[0].lower() == "theme":
+            prefix = tokens[1].lower() if len(tokens) == 2 and not rest.endswith(" ") else ""
+            if len(tokens) > 2:
+                return []
+            return [
+                (f"{cmd} theme {theme.name}", f"{theme.label} — {theme.description}")
+                for theme in theme_list()
+                if theme.name.startswith(prefix)
+            ]
+        if tokens[0].lower() == "mode":
+            prefix = tokens[1].lower() if len(tokens) == 2 and not rest.endswith(" ") else ""
+            if len(tokens) > 2:
+                return []
+            return [
+                (f"{cmd} mode {name}", "")
+                for name in ("ask", "auto", "read-only")
+                if name.startswith(prefix)
+            ]
+        if tokens[0].lower() == "think":
+            prefix = tokens[1].lower() if len(tokens) == 2 and not rest.endswith(" ") else ""
+            if len(tokens) > 2:
+                return []
+            return [
+                (f"{cmd} think {name}", "")
+                for name in ("auto", "on", "off")
+                if name.startswith(prefix)
+            ]
+        return []
     if cmd == "/model":
         if " " in rest.strip():
             return []
@@ -2606,12 +2796,11 @@ _IMMEDIATE_DOCK_COMMANDS = {
     "/logout",
     "/disconnect",
     "/model",
-    "/models",
     "/provider",
     "/help",
     "/stats",
     "/mode",
-    "/theme",
+    "/settings",
     "/think",
     "/options",
     "/tools",
@@ -2632,9 +2821,21 @@ def is_immediate_dock_command(text: str) -> bool:
 
 def handle_command(agent: Agent, text: str) -> bool:
     parts = text.split(maxsplit=1)
-    name = parts[0].lower()
+    raw_name = parts[0].lower()
     arg = parts[1] if len(parts) > 1 else ""
-    name = _ALIASES.get(name, name)
+    if raw_name == "/theme":
+        # Legacy shortcut: the UI lives in /settings, but keep direct theme
+        # switching working for existing scripts/history entries.
+        try:
+            cmd_theme(agent, arg)
+        except KeyboardInterrupt:
+            agent.ui.note("cancelled")
+        except ProviderError as exc:
+            agent.ui.print_error(str(exc))
+        except Exception as exc:
+            agent.ui.print_error(f"{type(exc).__name__}: {exc}")
+        return True
+    name = _ALIASES.get(raw_name, raw_name)
     if name == "/exit":
         return False
     handler = _COMMANDS.get(name)

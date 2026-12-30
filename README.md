@@ -102,12 +102,11 @@ Inside the agent:
 ```text
 /connect <provider> [model]   connect or switch provider (alias /login)
 /connect custom my-model --base-url http://127.0.0.1:8000/v1
-/model [name]                 open the model picker, or switch directly to a model name
+/model [name]                 open the centered model picker, or switch directly to a model name
 /clear                        clear the screen and conversation, then show the banner again (keeps provider/model)
-/models                       list models from the connected provider
-/mode [ask|auto|read-only]    approval mode for edits and commands
-/theme [name|list]            switch the CLI color theme or list available palettes
-/think [auto|on|off]          request and display model reasoning
+/settings                     settings page: theme, approval mode, thinking, model, connection
+/mode [ask|auto|read-only]    pick or set the approval mode for edits and commands
+/think [auto|on|off]          pick or set model reasoning
 /history                      browse saved conversations; /history tmp (or /tmp) for an ephemeral chat
 /notmp                        disable tmp chat and return to saved history
 /update                       fetch the latest version from GitHub and update this install
@@ -135,7 +134,7 @@ The dock’s input pauses briefly while tools/approval prompts run, then resumes
 
 ## Themes and terminal UI
 
-CustomHarness ships with a real CLI theme system. Pick a palette with `/theme`, launch with `--theme NAME`, or set `CUSTOMHARNESS_THEME`:
+CustomHarness ships with a real CLI theme system. Pick a palette in `/settings` → Theme, launch with `--theme NAME`, or set `CUSTOMHARNESS_THEME`:
 
 | Theme | Look |
 | --- | --- |
@@ -148,7 +147,7 @@ CustomHarness ships with a real CLI theme system. Pick a palette with `/theme`, 
 | `matrix` | Phosphor green terminal with vivid contrast |
 | `amber` | Warm monochrome amber for a classic terminal feel |
 
-Inside the session, `/theme` opens a searchable picker, `/theme <name>` switches instantly (and saves the choice to `~/.config/agent-run/theme.json`), and `/theme list` prints the palette table with color swatches. Aliases such as `tokyo`, `cat`, `neon`, `hacker`, and `crt` work too. Switching recolors the prompt, status line, dialogs, tool cards, thinking blocks, Markdown code highlighting, and the startup banner without restarting. Use `--theme NAME` for a one-run override or set `CUSTOMHARNESS_THEME`; `NO_COLOR` still disables color output.
+Inside the session, `/settings` opens a centered settings page; choose **Theme** to open the searchable palette picker. `/settings theme <name>` (and the legacy `/theme <name>`) switches instantly and saves the choice to `~/.config/agent-run/theme.json`; `/settings theme list` (or `/theme list`) prints the palette table with swatches. Aliases such as `tokyo`, `cat`, `neon`, `hacker`, and `crt` work too. Switching recolors the prompt, status line, dialogs, tool cards, thinking blocks, Markdown code highlighting, and the startup banner without restarting. Use `--theme NAME` for a one-run override or set `CUSTOMHARNESS_THEME`; `NO_COLOR` still disables color output.
 
 Every part of the transcript has its own visual language:
 
@@ -160,18 +159,20 @@ Every part of the transcript has its own visual language:
 - **Web search** — results render as numbered cards with a violet marker, cyan URL, and muted snippet.
 - **Web fetch, grep, glob/list, subagents, and job output** — category-aware previews highlight URLs/headers, `path:line:` matches, directory entries, subagent session IDs, and clipped output counts.
 - **Banner and prompt** — the startup banner shows provider/endpoint, model, workspace and git branch, thinking mode, tools, context window, active theme, history mode, and quick shortcuts; the persistent prompt dock shows model/usage/context/tokens and the version badge.
-- **Dialogs** — searchable pickers and masked inputs share the active palette and adapt to terminal resizes.
+- **Modal dialogs** — `/model`, `/connect`, `/disconnect`, `/mode`, `/think`, `/settings`, `/history`, and masked inputs open in a centered pop-up over a dimmed backdrop. Arrow keys and the mouse move through options, and the bottom action row shows `esc close` (dimmed `esc`, bright `close`) that can also be clicked or focused with the arrow keys. Panels adapt to terminal resizes.
 
 Themes live in `resources/agent_run/theme.py` and expose semantic tokens (`accent`, `violet`, `cyan`, `green`, `yellow`, `red`, `muted`, `gutter`, `think_gutter`, `text`, `code_theme`, and a logo `gradient`). Add a palette there to make it selectable everywhere. Rendering primitives live in `resources/agent_run/ui.py`.
 
-## Interactive connect UI
+## Interactive modal UI
 
-- `/connect` or `/login` (with no arguments) opens a compact searchable provider picker. Use ↑/↓ and Enter (or type to filter), pick a provider, edit the base URL when needed (custom endpoints), and paste an API key into the masked input. Keys are stored in `~/.customharness/auth.json` (mode 600), and the model picker opens with the current model highlighted — even when a model is already selected. `/connect` works while a response is streaming too: the picker opens immediately and the response resumes when you finish.
-- `/model` (with no arguments) opens the same searchable model picker for the connected provider, with the current model highlighted — even when a model is already selected. `/model <name>` still switches directly.
+- `/connect` or `/login` (with no arguments) opens a centered searchable provider picker. Use ↑/↓ and Enter (or type to filter, or click an entry), pick a provider, edit the base URL when needed (custom endpoints), and paste an API key into the masked modal input. Keys are stored in `~/.customharness/auth.json` (mode 600), and the model picker opens with the current model highlighted — even when a model is already selected. `/connect` works while a response is streaming too: the picker opens immediately and the response resumes when you finish.
+- `/model` (with no arguments) opens the same centered searchable model picker for the connected provider, with the current model highlighted — even when a model is already selected. `/model <name>` still switches directly. `/models` was merged into `/model` and removed.
+- `/settings` opens the settings page with Theme, Approval mode, Thinking, Model, and Connection. Theme switching lives here; changing an option returns to the updated settings page.
+- `/mode` and `/think` without arguments open centered option pickers for `ask`/`auto`/`read-only` and `auto`/`on`/`off`.
 - `/clear` (or `/reset`) clears the whole screen and conversation, then prints the logo and banner again like a fresh start while keeping the connected provider and model.
-- `/logout` or `/disconnect` opens the connection/credentials picker. Selecting the active connection or a saved credential disconnects it; **Ctrl+D twice** on an entry permanently deletes its saved credential (and logs out if it is active).
+- `/logout` or `/disconnect` opens the centered connection/credentials picker. Selecting the active connection or a saved credential disconnects it; **Ctrl+D twice** on an entry permanently deletes its saved credential (and logs out if it is active).
 - In `/connect`, **Ctrl+D twice** on a provider in the picker deletes its saved credential without connecting.
-- All pickers support Esc/Ctrl+C to cancel, type-to-filter, and bracketed paste. Existing argument forms like `/connect openai gpt-4o` still work.
+- Every modal has a bottom action row with `esc close` (`esc` dimmed, `close` bright white) that can be clicked or selected with the arrow keys. Pickers support Esc/Ctrl+C to close, type-to-filter, single-click selection, mouse wheel, and bracketed paste. Existing argument forms like `/connect openai gpt-4o` still work.
 
 ## Sessions and history
 
@@ -279,14 +280,14 @@ CustomHarness is built to be reshaped. Every meaningful part of the agent is pla
 - **Providers and models** — edit `~/.run/config` to set endpoints, keys, custom `[providers.<name>]` APIs, model aliases, context lengths, and capabilities. Use any OpenAI-compatible or Anthropic-compatible endpoint.
 - **Skills** — drop a `SKILL.md` in `skills/`, `.run/skills/`, `~/.run/skills/`, or `~/.config/agent-run/skills/`. The agent discovers it and loads it with the `skill` tool when a task matches.
 - **Instructions** — add standing instructions with `/system <text>` or `agent-run -s "..."`; switch approval behaviour with `/mode ask|auto|read-only`.
-- **Generation and UI** — tune `/options`, `/think`, and `/mode`; switch palettes with `/theme`; tweak palettes in `resources/agent_run/theme.py`, rendering in `resources/agent_run/ui.py`, or the block-letter font and commands in the Python source (`resources/agent_run/brand.py`).
+- **Generation and UI** — tune `/options`, `/think`, `/mode`, and `/settings`; switch palettes in `/settings` → Theme; tweak palettes in `resources/agent_run/theme.py`, rendering in `resources/agent_run/ui.py`, or the block-letter font and commands in the Python source (`resources/agent_run/brand.py`).
 - **Use AI to customise it** — because CustomHarness is a coding agent, you can point it at its own files (`agent-run --cwd ~`) and ask it to write a skill, rewrite your instructions, add a provider, or change the UI. You get the change without editing code by hand. The installer also drops the bundled `customize-harness` skill into `~/.config/agent-run/skills/`, so you can just ask: *“use the customize-harness skill to add a provider for my local vLLM server.”*
 
 ## Configuration
 
 - Config file: `~/.run/config` (override with `RUN_CONFIG=/path/to/config`). Plain TOML, created with a commented template on first run or via `agent-run --init-config`.
 - Brand: `~/.config/agent-run/brand.json` holds the installed command name, startup banner header, and the shell rc file that carries the managed alias block. Change it with `<command> --customize` or edit the JSON directly.
-- Theme: `~/.config/agent-run/theme.json` stores the active CLI palette chosen with `/theme` or `--theme` (override the path with `CUSTOMHARNESS_THEME_FILE`).
+- Theme: `~/.config/agent-run/theme.json` stores the active CLI palette chosen in `/settings` (or with `--theme`; override the path with `CUSTOMHARNESS_THEME_FILE`).
 - Auth credentials: `~/.customharness/auth.json` (mode 600) stores API keys pasted through the `/connect` UI; override with `CUSTOMHARNESS_AUTH_FILE` or `CUSTOMHARNESS_HOME`.
 - Input history: `~/.local/state/agent-run/history` (or `$XDG_STATE_HOME/agent-run/history`).
 - Conversation history: `~/.customharness/history/` auto-saves interactive chats; tmp sessions live in `/tmp/customharness/history/` and are deleted on exit. Override with `CUSTOMHARNESS_HISTORY_DIR` or `CUSTOMHARNESS_HOME`.
@@ -302,7 +303,7 @@ Global environment overrides:
 - `CUSTOMHARNESS_REPO_URL` — GitHub repository used by `/update` (default `https://github.com/LuunoKimi/CustomHarness`)
 - `CUSTOMHARNESS_BRANCH` — branch fetched by `/update` (default `main`)
 - `CUSTOMHARNESS_AUTH_FILE` — credential store path (default `~/.customharness/auth.json`)
-- `CUSTOMHARNESS_THEME` — CLI theme name (`midnight`, `catppuccin`, `dracula`, `nord`, `gruvbox`, `synthwave`, `matrix`, `amber`); overrides the saved `/theme` choice
+- `CUSTOMHARNESS_THEME` — CLI theme name (`midnight`, `catppuccin`, `dracula`, `nord`, `gruvbox`, `synthwave`, `matrix`, `amber`); overrides the saved `/settings` theme choice
 - `CUSTOMHARNESS_THEME_FILE` — path to the saved theme preference (default `~/.config/agent-run/theme.json`)
 - `NO_COLOR` — disable colored output
 
