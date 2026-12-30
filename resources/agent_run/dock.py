@@ -18,9 +18,12 @@ from typing import Any, Iterator
 from .lineedit import (
     DEFAULT_VERSION_LABEL,
     RESET,
+    MenuEntry,
     _Terminal,
     _color_code,
     _truncate,
+    command_menu_matches,
+    render_command_menu,
     render_status_line,
 )
 from .ui import ACCENT, GUTTER, MUTED, TEXT, VIOLET, YELLOW, UI, terminal_size
@@ -101,6 +104,19 @@ class PromptDock:
         self._paused = False
         self._background_callback: Any = None
 
+        # Inline slash-command palette, rendered above the dock while active.
+        self._menu_mode: str | None = None
+        self._menu_entries: list[MenuEntry] = []
+        self._menu_index = 0
+        self._menu_scroll = 0
+        self._menu_shown = 0
+        self._menu_top = 0
+        self._menu_prefix: str | None = None
+        self._menu_suppressed: str | None = None
+        self._menu_reserve = 0
+        self._mouse_on = False
+        self._command_entries: list[MenuEntry] | None = None
+
         self._orig_stdout: Any = None
         self._orig_stderr: Any = None
         self._orig_console_file: Any = None
@@ -124,8 +140,262 @@ class PromptDock:
             return False
         self.width = width
         self.height = height
+        self.dock_rows = DOCK_ROWS
+        self._menu_reserve = 0
         self.scroll_bottom = height - self.dock_rows
         return True
+
+    def _dock_top(self) -> int:
+        return self.height - DOCK_ROWS + 1
+
+    def _max_menu_entries(self) -> int:
+        # Two frame rows (header + hint) plus at least three output rows.
+        return max(1, min(8, self.height - DOCK_ROWS - 5))
+
+    def _enable_mouse(self) -> None:
+        if self._mouse_on:
+            return
+        self._write_raw("\x1b[?1000h\x1b[?1006h")
+        self._mouse_on = True
+
+    def _disable_mouse(self) -> None:
+        if not self._mouse_on:
+            return
+        self._write_raw("\x1b[?1000l\x1b[?1006l")
+        self._mouse_on = False
+
+    def _all_command_entries(self) -> list[MenuEntry]:
+        if self._command_entries is not None:
+            return self._command_entries
+        entries = getattr(self.ui, "dock_command_entries", None)
+        if callable(entries):
+            try:
+                entries = entries()
+            except Exception:
+                entries = None
+        if entries is None:
+            try:
+                from .commands import command_menu_entries
+
+                entries = command_menu_entries()
+            except Exception:
+                entries = []
+        self._command_entries = list(entries or [])
+        return self._command_entries
+
+    def _menu_lines(self) -> list[str]:
+        if self._menu_mode != "command" or not self._menu_entries:
+            return []
+        rows, shown, scroll = render_command_menu(
+            self.ui,
+            self._menu_entries,
+            self._menu_index,
+            self._menu_scroll,
+            self.width,
+            self._max_menu_entries(),
+            title="Slash commands",
+            hint="↑↓ move · Enter run · Tab insert · Esc close · type to filter",
+        )
+        self._menu_scroll = scroll
+        self._menu_shown = shown
+        return rows
+
+    def _menu_sequence(self) -> str:
+        if self._menu_mode is None or self._menu_reserve <= 0:
+            self._menu_shown = 0
+            self._menu_top = 0
+            return ""
+        rows = self._menu_lines()
+        menu_start = self.scroll_bottom + 1
+        dock_top = self._dock_top()
+        start = dock_top - len(rows)
+        by_row: dict[int, str] = {}
+        for offset, line in enumerate(rows):
+            row = start + offset
+            if menu_start <= row < dock_top:
+                by_row[row] = line
+        seq: list[str] = []
+        for row in range(menu_start, dock_top):
+            seq.append(f"\x1b[{row};1H{by_row.get(row, '')}\x1b[K")
+        self._menu_top = start + 1 if rows else 0
+        if not rows:
+            self._menu_shown = 0
+            self._menu_top = 0
+        return "".join(seq)
+
+    def _apply_dock_rows(self, new_rows: int) -> None:
+        """Resize the reserved dock region while preserving scrollback."""
+        old_rows = self.dock_rows
+        if new_rows == old_rows:
+            self.ui.reserved_rows = new_rows
+            return
+        old_scroll = self.height - old_rows
+        new_scroll = self.height - new_rows
+        grow = new_scroll < old_scroll
+        delta = old_scroll - new_scroll if grow else new_scroll - old_scroll
+        with self._write_lock:
+            seq = ["\x1b7"]
+            if grow:
+                # Scroll the transcript up so opening the menu does not erase
+                # output that was just above the dock.
+                seq.append(f"\x1b[{old_scroll};1H" + "\n" * delta)
+            seq.append("\x1b[r")
+            seq.append(f"\x1b[1;{new_scroll}r")
+            for row in range(new_scroll + 1, self.height + 1):
+                seq.append(f"\x1b[{row};1H\x1b[2K")
+            self.dock_rows = new_rows
+            self.scroll_bottom = new_scroll
+            self.ui.reserved_rows = new_rows
+            seq.append(self._full_sequence())
+            seq.append("\x1b8")
+            if grow and delta > 0:
+                seq.append(f"\x1b[{delta}A")
+            self._write_raw("".join(seq))
+
+    def _close_command_menu(self) -> None:
+        if self._menu_mode is None:
+            return
+        self._disable_mouse()
+        with self._input_lock:
+            self._menu_mode = None
+            self._menu_entries = []
+            self._menu_index = 0
+            self._menu_scroll = 0
+            self._menu_shown = 0
+            self._menu_top = 0
+            self._menu_prefix = None
+            self._menu_reserve = 0
+        self._apply_dock_rows(DOCK_ROWS)
+
+    def _cancel_menu_state(self) -> None:
+        """Forget the menu without drawing (used by resize/exit paths)."""
+        self._disable_mouse()
+        with self._input_lock:
+            self._menu_mode = None
+            self._menu_entries = []
+            self._menu_index = 0
+            self._menu_scroll = 0
+            self._menu_shown = 0
+            self._menu_top = 0
+            self._menu_prefix = None
+            self._menu_suppressed = None
+            self._menu_reserve = 0
+
+    def _refresh_command_menu(self) -> None:
+        text, _cursor = self._input_text()
+        with self._input_lock:
+            suppressed = self._menu_suppressed
+        entries = command_menu_matches(
+            self._all_command_entries(), text, suppressed
+        )
+        if not entries:
+            if self._menu_mode is not None:
+                self._close_command_menu()
+            return
+        open_now = False
+        with self._input_lock:
+            if self._menu_mode != "command":
+                self._menu_mode = "command"
+                self._menu_entries = entries
+                self._menu_index = 0
+                self._menu_scroll = 0
+                self._menu_prefix = text
+                open_now = True
+            else:
+                if self._menu_prefix != text:
+                    self._menu_prefix = text
+                    self._menu_index = 0
+                    self._menu_scroll = 0
+                self._menu_entries = entries
+                if self._menu_index >= len(entries):
+                    self._menu_index = len(entries) - 1
+        if open_now:
+            reserve = 2 + self._max_menu_entries()
+            self._menu_reserve = reserve
+            self._apply_dock_rows(DOCK_ROWS + reserve)
+            self._enable_mouse()
+
+    def _after_edit(self) -> None:
+        self._menu_suppressed = None
+        self._refresh_command_menu()
+        self._redraw_light()
+
+    def _selected_menu_value(self) -> str | None:
+        with self._input_lock:
+            if self._menu_mode != "command" or not self._menu_entries:
+                return None
+            index = max(0, min(self._menu_index, len(self._menu_entries) - 1))
+            return self._menu_entries[index].value
+
+    def _move_menu(self, delta: int) -> None:
+        with self._input_lock:
+            if self._menu_mode != "command" or not self._menu_entries:
+                return
+            self._menu_index = (self._menu_index + delta) % len(self._menu_entries)
+
+    def _submit_text(self, selected: str | None = None) -> None:
+        with self._input_lock:
+            if selected is None:
+                text = "".join(self._input_chars).strip()
+            else:
+                text = selected.strip()
+            self._input_chars = []
+            self._input_cursor = 0
+            self._menu_suppressed = None
+        if self._menu_mode is not None:
+            self._close_command_menu()
+        if text:
+            if text.startswith("!"):
+                command = text[1:].strip()
+                if command:
+                    with self._input_lock:
+                        self._shell_commands.append(command)
+            elif text.startswith("/") and not text.startswith("//"):
+                with self._input_lock:
+                    self._commands.append(text)
+            else:
+                queue = getattr(self.ui, "dock_queue", None)
+                if isinstance(queue, list):
+                    queue.append(text)
+        self._redraw_light()
+
+    def _open_selected_in_input(self) -> None:
+        selected = self._selected_menu_value()
+        if selected is None:
+            return
+        with self._input_lock:
+            self._input_chars = list(selected + " ")
+            self._input_cursor = len(self._input_chars)
+            self._menu_suppressed = None
+        if self._menu_mode is not None:
+            self._close_command_menu()
+        self._redraw_light()
+
+    def _handle_menu_mouse(self, key: Any) -> bool:
+        with self._input_lock:
+            if self._menu_mode != "command" or not self._menu_entries:
+                return False
+        if key.button == 64:  # wheel up
+            self._move_menu(-1)
+            self._redraw_light()
+            return True
+        if key.button == 65:  # wheel down
+            self._move_menu(1)
+            self._redraw_light()
+            return True
+        if key.button == 0 and self._menu_top > 0:
+            offset = key.y - self._menu_top
+            if 0 <= offset < self._menu_shown:
+                with self._input_lock:
+                    index = self._menu_scroll + offset
+                    if not (0 <= index < len(self._menu_entries)):
+                        return True
+                    self._menu_index = index
+                selected = self._selected_menu_value()
+                if selected is not None:
+                    self._submit_text(selected)
+                return True
+        return False
 
     def _write_raw(self, text: str) -> None:
         if self._orig_stdout is None:
@@ -200,7 +470,7 @@ class PromptDock:
         return prompt + body
 
     def _full_sequence(self) -> str:
-        top = self.scroll_bottom + 1
+        top = self._dock_top()
         status = render_status_line(
             self.ui,
             self._status_items(),
@@ -213,7 +483,10 @@ class PromptDock:
             (top + 2, self._rule()),
             (top + 3, status),
         )
-        return "".join(f"\x1b[{row};1H{content}\x1b[K" for row, content in rows)
+        menu = self._menu_sequence()
+        return menu + "".join(
+            f"\x1b[{row};1H{content}\x1b[K" for row, content in rows
+        )
 
     def _redraw_light(self) -> None:
         if not self._active:
@@ -224,11 +497,14 @@ class PromptDock:
             self.width,
             DEFAULT_VERSION_LABEL,
         )
+        dock_top = self._dock_top()
+        menu = self._menu_sequence() if self._menu_mode is not None else ""
         seq = (
             "\x1b7"
-            f"\x1b[{self.scroll_bottom + 2};1H{self._input_row()}\x1b[K"
-            f"\x1b[{self.scroll_bottom + 4};1H{status}\x1b[K"
-            "\x1b8"
+            + menu
+            + f"\x1b[{dock_top + 1};1H{self._input_row()}\x1b[K"
+            + f"\x1b[{dock_top + 3};1H{status}\x1b[K"
+            + "\x1b8"
         )
         self._write_raw(seq)
 
@@ -243,16 +519,19 @@ class PromptDock:
             return
         if width == self.width and height == self.height:
             return
+        old_rows = self.dock_rows
         old_top = self.scroll_bottom + 1
+        self._cancel_menu_state()
         self.width = width
         self.height = height
-        self.scroll_bottom = height - self.dock_rows
+        self.dock_rows = DOCK_ROWS
+        self.scroll_bottom = height - DOCK_ROWS
         new_top = self.scroll_bottom + 1
         rows: set[int] = set()
-        for row in range(old_top, old_top + self.dock_rows):
+        for row in range(old_top, old_top + old_rows):
             if 1 <= row <= height:
                 rows.add(row)
-        for row in range(new_top, new_top + self.dock_rows):
+        for row in range(new_top, new_top + DOCK_ROWS):
             if 1 <= row <= height:
                 rows.add(row)
         with self._write_lock:
@@ -351,6 +630,7 @@ class PromptDock:
         self._thread.start()
 
     def _stop_input(self) -> None:
+        self._disable_mouse()
         self._stop.set()
         thread = self._thread
         if (
@@ -399,22 +679,34 @@ class PromptDock:
 
     def _handle_key(self, key: Any) -> None:
         kind = key.kind
+        if kind == "mouse":
+            self._handle_menu_mouse(key)
+            return
         if kind in ("char", "paste"):
             self._insert_input(key.text)
-            self._redraw_light()
+            self._after_edit()
+            return
+        if kind == "tab":
+            if self._menu_mode == "command" and self._menu_entries:
+                self._open_selected_in_input()
+            return
+        if kind == "shift-tab":
+            if self._menu_mode is not None:
+                self._move_menu(-1)
+                self._redraw_light()
             return
         if kind == "backspace":
             with self._input_lock:
                 if self._input_cursor > 0:
                     del self._input_chars[self._input_cursor - 1]
                     self._input_cursor -= 1
-            self._redraw_light()
+            self._after_edit()
             return
         if kind == "delete":
             with self._input_lock:
                 if self._input_cursor < len(self._input_chars):
                     del self._input_chars[self._input_cursor]
-            self._redraw_light()
+            self._after_edit()
             return
         if kind == "ctrl-b":
             callback = self._background_callback
@@ -452,13 +744,13 @@ class PromptDock:
                 if self._input_cursor > 0:
                     del self._input_chars[: self._input_cursor]
                     self._input_cursor = 0
-            self._redraw_light()
+            self._after_edit()
             return
         if kind == "ctrl-k":
             with self._input_lock:
                 if self._input_cursor < len(self._input_chars):
                     del self._input_chars[self._input_cursor :]
-            self._redraw_light()
+            self._after_edit()
             return
         if kind == "ctrl-w":
             with self._input_lock:
@@ -471,33 +763,35 @@ class PromptDock:
                 if start < end:
                     del self._input_chars[start:end]
                     self._input_cursor = start
-            self._redraw_light()
+            self._after_edit()
             return
         if kind == "esc":
+            if self._menu_mode is not None:
+                with self._input_lock:
+                    self._menu_suppressed = "".join(self._input_chars)
+                self._close_command_menu()
+                return
             with self._input_lock:
                 self._input_chars = []
                 self._input_cursor = 0
+                self._menu_suppressed = None
             self._redraw_light()
             return
-        if kind == "enter":
-            with self._input_lock:
-                text = "".join(self._input_chars).strip()
-                self._input_chars = []
-                self._input_cursor = 0
-            if text:
-                if text.startswith("!"):
-                    command = text[1:].strip()
-                    if command:
-                        with self._input_lock:
-                            self._shell_commands.append(command)
-                elif text.startswith("/") and not text.startswith("//"):
-                    with self._input_lock:
-                        self._commands.append(text)
+        if kind in ("up", "down", "pgup", "pgdn"):
+            if self._menu_mode is not None:
+                if kind == "up":
+                    self._move_menu(-1)
+                elif kind == "down":
+                    self._move_menu(1)
+                elif kind == "pgup":
+                    self._move_menu(-max(1, self._menu_shown))
                 else:
-                    queue = getattr(self.ui, "dock_queue", None)
-                    if isinstance(queue, list):
-                        queue.append(text)
-            self._redraw_light()
+                    self._move_menu(max(1, self._menu_shown))
+                self._redraw_light()
+            return
+        if kind == "enter":
+            selected = self._selected_menu_value()
+            self._submit_text(selected)
             return
 
     def set_background_callback(self, callback: Any) -> Any:
@@ -510,6 +804,8 @@ class PromptDock:
         """Temporarily release the terminal for an interactive tool prompt."""
         if not self._active or self._paused:
             return
+        if self._menu_mode is not None:
+            self._close_command_menu()
         self._paused = True
         self._stop_input()
 
@@ -536,6 +832,7 @@ class PromptDock:
     def __enter__(self) -> "PromptDock":
         if not self._prepare():
             return self
+        self._cancel_menu_state()
         row = _query_cursor_row()
         if row is None:
             row = self.height
@@ -581,6 +878,7 @@ class PromptDock:
             return
         try:
             self._stop_input()
+            self._cancel_menu_state()
             self._check_resize()
             with self._input_lock:
                 draft = "".join(self._input_chars)

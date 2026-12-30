@@ -123,6 +123,7 @@ class UI:
         self.dock_queue: list[str] = []
         self.dock_draft = ""
         self.dock_status_items = None
+        self.dock_command_entries = None
         self.run_manual_shell = None
 
     def set_theme(self, name: str) -> Any:
@@ -899,7 +900,7 @@ class StreamPreview:
         self.started = started
         self.show_thinking = show_thinking
         self.label = label
-        self.reserved_rows = max(0, int(reserved_rows))
+        self.reserved_rows = reserved_rows
         self.thinking_tail = ""
         self.content_tail = ""
         self.thinking_started: float | None = None
@@ -915,8 +916,20 @@ class StreamPreview:
             self.content_started = time.monotonic()
         self.content_tail = (self.content_tail + text)[-2400:]
 
+    def _reserved_rows(self) -> int:
+        value = self.reserved_rows
+        if callable(value):
+            try:
+                value = value()
+            except Exception:
+                value = 0
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return 0
+
     def render(self) -> RenderableType:
-        height = max(6, (self.console.height or 24) - self.reserved_rows)
+        height = max(6, (self.console.height or 24) - self._reserved_rows())
         # Keep the live area strictly inside the usable scroll region so
         # thinking, output, and the persistent prompt dock never overlap.
         max_total = max(5, height - 2)

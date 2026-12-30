@@ -947,7 +947,7 @@ class Agent:
                 started,
                 show_thinking,
                 label,
-                reserved_rows=getattr(ui, "reserved_rows", 0),
+                reserved_rows=lambda: getattr(ui, "reserved_rows", 0),
             )
             live = Live(
                 get_renderable=preview.render,

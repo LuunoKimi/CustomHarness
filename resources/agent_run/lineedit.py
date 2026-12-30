@@ -528,6 +528,128 @@ RESET = "\x1b[0m"
 REVERSE = "\x1b[7m"
 
 
+def command_menu_matches(
+    entries: Sequence[MenuEntry],
+    line: str,
+    suppressed: str | None = None,
+) -> list[MenuEntry]:
+    """Filter slash-command entries for the current input line.
+
+    Slash commands only appear while the line is still the command token (no
+    argument yet). An exact match is always selected first so Enter runs what
+    was typed, while prefix matches remain discoverable.
+    """
+    if suppressed is not None and line == suppressed:
+        return []
+    if not line.startswith("/") or " " in line or "\t" in line:
+        return []
+    prefix = line.lower()
+    matches = [
+        entry
+        for entry in entries
+        if entry.label.lower().startswith(prefix)
+    ]
+    matches.sort(key=lambda entry: 0 if entry.label.lower() == prefix else 1)
+    return matches
+
+
+def render_command_menu(
+    ui: UI,
+    entries: Sequence[MenuEntry],
+    index: int,
+    scroll: int,
+    width: int,
+    max_visible: int,
+    *,
+    title: str = "Slash commands",
+    hint: str = "↑↓ move · Enter run · Tab insert · Esc close · type to filter",
+) -> tuple[list[str], int, int]:
+    """Render a command palette as ANSI rows (header, entries, footer hint).
+
+    Returns ``(rows, shown_count, scroll_offset)``. The header and footer make
+    the menu read as one surface in both the idle editor and the live dock.
+    """
+    entries = list(entries)
+    if not entries:
+        return [], 0, 0
+    total = len(entries)
+    max_visible = max(1, int(max_visible))
+    max_visible = min(total, max_visible)
+    index = max(0, min(index, total - 1))
+
+    if index < scroll:
+        scroll = index
+    elif index >= scroll + max_visible:
+        scroll = index - max_visible + 1
+    scroll = max(0, min(scroll, max(0, total - max_visible)))
+    visible = entries[scroll : scroll + max_visible]
+
+    accent = _color_code(ACCENT, ui, bold=True)
+    muted = _color_code(MUTED, ui)
+    label_width = max((cell_len(entry.label) for entry in entries), default=0)
+    label_width = min(label_width, max(4, min(18, width // 3)))
+
+    rows: list[str] = []
+    noun = "match" if total == 1 else "matches"
+    if accent:
+        header = accent + "  ◆ " + title + RESET
+    else:
+        header = "  ◆ " + title
+    header += muted + f"  ·  {total} {noun}" + RESET if muted else f"  ·  {total} {noun}"
+    rows.append(_truncate_ansi(header, width) if width > 0 else "")
+
+    for offset, entry in enumerate(visible):
+        row_index = scroll + offset
+        selected = row_index == index
+        marker = "  ❯ " if selected else "    "
+        budget = max(0, width - cell_len(marker))
+        label_budget = min(label_width, max(4, budget - 6))
+        label = _truncate(entry.label, label_budget)
+        label_pad = " " * max(0, label_budget - cell_len(label))
+        desc_budget = budget - label_budget - 2
+        desc = ""
+        if entry.description and desc_budget >= 6:
+            desc = _truncate(entry.description, desc_budget)
+
+        if selected:
+            plain = marker + label + label_pad
+            if desc:
+                plain += "  " + desc
+            plain = _pad_right(plain, width)
+            rows.append(REVERSE + plain + RESET)
+        else:
+            line = (accent + marker + RESET) if accent else marker
+            if accent:
+                line += accent + label + RESET
+            else:
+                line += label
+            line += label_pad
+            if desc:
+                if muted:
+                    line += "  " + muted + desc + RESET
+                else:
+                    line += "  " + desc
+            rows.append(line)
+
+    footer = f"  {hint}  ·  {index + 1}/{total}"
+    footer = _truncate(footer, width)
+    if muted:
+        footer = muted + footer + RESET
+    rows.append(footer)
+    return rows, len(visible), scroll
+
+
+def _truncate_ansi(text: str, width: int) -> str:
+    """Trim a styled one-line ANSI string to ``width`` terminal cells."""
+    if width <= 0:
+        return ""
+    if cell_len(text) <= width:
+        return text
+    # Header text is short; if it overflows, rebuild it as plain clipped text.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    return _truncate(plain, width)
+
+
 def render_status_line(
     ui: UI,
     items: Sequence[tuple[Any, ...]] | None,
@@ -711,20 +833,10 @@ class _Editor:
         if self.menu_mode == "complete":
             return
         line = self.text
-        if (
-            line.startswith("/")
-            and " " not in line
-            and line != self.menu_suppressed
-        ):
-            prefix = line.lower()
-            entries = [
-                entry
-                for entry in self.command_entries
-                if entry.label.startswith(prefix)
-            ]
-            # An exact command match (e.g. /model vs /models) must be the
-            # default selection so Enter runs what was typed.
-            entries.sort(key=lambda entry: 0 if entry.label.lower() == prefix else 1)
+        if line.startswith("/") and " " not in line and line != self.menu_suppressed:
+            entries = command_menu_matches(
+                self.command_entries, line, self.menu_suppressed
+            )
             if not entries:
                 self._close_menu()
                 return
@@ -1098,69 +1210,26 @@ class _Editor:
             return [], 0
         entries = self.menu_entries
 
-        max_visible = min(len(entries), 10)
-        room = height - 2 - base_count  # one spare row + the hint row
-        max_visible = max(1, min(max_visible, room))
-
-        if self.menu_index < self.menu_scroll:
-            self.menu_scroll = self.menu_index
-        elif self.menu_index >= self.menu_scroll + max_visible:
-            self.menu_scroll = self.menu_index - max_visible + 1
-        max_scroll = max(0, len(entries) - max_visible)
-        self.menu_scroll = max(0, min(self.menu_scroll, max_scroll))
-
-        visible = entries[self.menu_scroll : self.menu_scroll + max_visible]
-        label_width = max((cell_len(entry.label) for entry in visible), default=0)
-
-        rows: list[str] = []
-        for offset, entry in enumerate(visible):
-            index = self.menu_scroll + offset
-            selected = index == self.menu_index
-            marker = "  ❯ " if selected else "    "
-            budget = max(0, width - cell_len(marker))
-            label_budget = min(label_width, max(4, budget - 6))
-            label = _truncate(entry.label, label_budget)
-            label_pad = " " * max(0, label_budget - cell_len(label))
-            desc_budget = budget - label_budget - 2
-            desc = ""
-            if entry.description and desc_budget >= 6:
-                desc = _truncate(entry.description, desc_budget)
-
-            if selected:
-                plain = marker + label + label_pad
-                if desc:
-                    plain += "  " + desc
-                plain = _pad_right(plain, width)
-                rows.append(REVERSE + plain + RESET)
-            else:
-                line = marker
-                if self._accent:
-                    line += self._accent + label + RESET + label_pad
-                else:
-                    line += label + label_pad
-                if desc:
-                    if self._muted:
-                        line += "  " + self._muted + desc + RESET
-                    else:
-                        line += "  " + desc
-                rows.append(line)
-
-        if self.menu_mode == "command":
-            hint = (
-                f"  ↑↓ {self.menu_index + 1}/{len(entries)} · Enter run · "
-                "Tab insert · Esc close"
-            )
-        else:
-            hint = (
-                f"  ↑↓ {self.menu_index + 1}/{len(entries)} · Enter insert · "
-                "Tab insert · Esc close"
-            )
-        hint = _truncate(hint, width)
-        if self._muted:
-            rows.append(self._muted + hint + RESET)
-        else:
-            rows.append(hint)
-        return rows, len(visible)
+        # Leave room for the header, footer hint, and a little breathing room.
+        room = max(1, height - base_count - 3)
+        max_visible = max(1, min(len(entries), 9, room))
+        hint = (
+            "↑↓ move · Enter run · Tab insert · Esc close · type to filter"
+            if self.menu_mode == "command"
+            else "↑↓ move · Enter insert · Tab insert · Esc close · type to filter"
+        )
+        rows, shown, scroll = render_command_menu(
+            self.ui,
+            entries,
+            self.menu_index,
+            self.menu_scroll,
+            width,
+            max_visible,
+            title="Slash commands" if self.menu_mode == "command" else "Files & completions",
+            hint=hint,
+        )
+        self.menu_scroll = scroll
+        return rows, shown
 
     def draw(self) -> None:
         width, height = self._size()
@@ -1186,7 +1255,7 @@ class _Editor:
         self.top_row = top
 
         self.menu_shown = shown
-        self.menu_top = top + base_count if menu_rows else 0
+        self.menu_top = top + base_count + 1 if menu_rows else 0
         self._update_thinking_hit(height)
 
         out: list[str] = []

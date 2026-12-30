@@ -2813,6 +2813,7 @@ def repl(agent: Agent, interactive: bool) -> bool:
         return prompt_status_items(agent)
 
     ui.dock_status_items = status_items
+    ui.dock_command_entries = menu_entries
     ui.run_manual_shell = lambda command: run_manual_command(agent, command)
 
     def notifier() -> list[Any]:
